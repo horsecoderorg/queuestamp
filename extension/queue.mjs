@@ -5,7 +5,7 @@ import {
 } from "./publishing-queue.mjs";
 
 const verified = "unlock";
-const compose = "https://x.com/compose/post";
+const composeIntent = "https://x.com/intent/tweet";
 const definitiveErrors = new Set([
   "invalid_auth", "token_expired", "token_revoked", "missing_scope", "channel_not_found", "not_in_channel",
   "restricted_action", "is_archived", "msg_too_long", "ratelimited", "no_permission",
@@ -34,6 +34,27 @@ function signature(draft) {
   return JSON.stringify([draft.texts, draft.target, draft.conversationId]);
 }
 
+function approvalKey(draft) {
+  return JSON.stringify([draft.approvedAt, draft.availableAt, draft.expiresAt, signature(draft)]);
+}
+
+function groupRequeues(groups) {
+  const ordered = (left, right) => left.draft.ts.localeCompare(right.draft.ts);
+  const now = Date.now();
+  const byApproval = new Map();
+  for (const group of groups) {
+    group.sort(ordered);
+    const { draft } = group[0];
+    if (draft.availableAt > now) continue;
+    const key = draft.approvedAt === undefined ? draft.id : approvalKey(draft);
+    const copies = byApproval.get(key) ?? [];
+    copies.push(...group);
+    byApproval.set(key, copies);
+  }
+  return [...byApproval.values()].map((group) => group.sort(ordered))
+    .sort(([left], [right]) => ordered(left, right));
+}
+
 export async function loadQueue(api, settings) {
   const groups = new Map();
   const seen = new Set();
@@ -55,11 +76,8 @@ export async function loadQueue(api, settings) {
     }
     cursor = result.response_metadata?.next_cursor?.trim() ?? "";
     if (!cursor && result.has_more && messages.length) latest = messages.at(-1).ts;
-    else if (!cursor && !result.has_more) {
-      return [...groups.values()].map((group) => group.sort((left, right) => left.draft.ts.localeCompare(right.draft.ts)))
-        .filter(([source]) => source.draft.availableAt <= Date.now())
-        .sort(([left], [right]) => left.draft.ts.localeCompare(right.draft.ts));
-    } else if (!cursor) break;
+    else if (!cursor && !result.has_more) return groupRequeues(groups.values());
+    else if (!cursor) break;
   }
   throw new Error("Slack history could not be scanned completely. Claims are paused until the extension can check for reposted queue IDs.");
 }
@@ -87,8 +105,8 @@ export function previewGroup(group, settings) {
     text: first.draft.texts[0],
     target: first.draft.target,
     total: first.draft.texts.length,
-    state: conflict ? "conflict"
-      : group.some(({ message }) => owns(message, saved, settings.publisher)) ? "posted"
+    state: group.some(({ message }) => owns(message, saved, settings.publisher)) ? "posted"
+      : conflict ? "conflict"
       : group.some(({ message }) => hasReaction(message, holding)) ? "claimed"
       : "unchecked",
   };
@@ -97,6 +115,33 @@ export function previewGroup(group, settings) {
 function matchingLink(value, account) {
   const link = xLink(value);
   return link?.handle.toLowerCase() === account.toLowerCase() ? link : null;
+}
+
+function publicationReceipt(comment, ts, settings, legacy) {
+  return legacy?.publishedUrl ?? matchingLink(receiptLink(comment, ts, settings.publisher), settings.account)?.url;
+}
+
+export async function activeQueue(api, settings, groups) {
+  const trustedReceipts = new Set(settings.receiptSenders);
+  const active = [];
+  for (const group of groups) {
+    if (previewGroup(group, settings).state === "posted") continue;
+    let published = false;
+    for (const { draft, message } of group) {
+      if (!message.reply_count && !message.latest_reply && message.thread_ts !== draft.ts &&
+          !hasReaction(message, holding) && !hasReaction(message, saving) && !hasReaction(message, saved)) continue;
+      for await (const comment of thread(api, settings.channel, draft.ts)) {
+        if (comment.ts === draft.ts) continue;
+        if (publicationReceipt(comment, draft.ts, settings, legacyReceipt(comment, trustedReceipts, settings.account))) {
+          published = true;
+          break;
+        }
+      }
+      if (published) break;
+    }
+    if (!published) active.push(group);
+  }
+  return active;
 }
 
 function segmentPrefix(index, total, id) {
@@ -110,30 +155,31 @@ export async function inspectGroup(api, settings, group) {
   const segments = new Map();
   let conflict = false;
   let review = false;
-  let earlierClaim = false;
   let published = null;
-  let currentMessage;
+  const activity = [];
+  let canonicalMessage;
   const trustedReceipts = new Set(settings.receiptSenders);
 
   for (const source of group) {
     const { message } = await api("reactions.get", { channel: settings.channel, timestamp: source.draft.ts, full: true }, true);
     if (!message || message.ts !== source.draft.ts) throw new Error("Slack did not return the expected source message.");
     const current = asDraft(message, settings);
-    if (!current || signature(current) !== signature(draft) || current.id !== draft.id) conflict = true;
-    if (source === canonical) currentMessage = message;
-    else if (hasReaction(message, holding) || hasReaction(message, saving) || hasReaction(message, saved)) earlierClaim = true;
+    if (!current || signature(current) !== signature(draft) || current.id !== source.draft.id ||
+        approvalKey(current) !== approvalKey(source.draft)) conflict = true;
+    if (source === canonical) canonicalMessage = message;
+    if (hasReaction(message, holding) || hasReaction(message, saving) || hasReaction(message, saved)) {
+      activity.push({ source, message });
+    }
 
     for await (const comment of thread(api, settings.channel, source.draft.ts)) {
       if (comment.ts === source.draft.ts) continue;
-      const appReceipt = matchingLink(receiptLink(comment, source.draft.ts, settings.publisher), settings.account);
-      if (appReceipt) published = appReceipt.url;
       const old = legacyReceipt(comment, trustedReceipts, settings.account);
-      if (old?.publishedUrl) published = old.publishedUrl;
+      published = publicationReceipt(comment, source.draft.ts, settings, old) ?? published;
       if (old?.review) review = true;
       if (comment.user !== settings.publisher) continue;
       const [header, body] = slackText(comment.text ?? "").split("\n");
       for (let index = 1; index < total; index += 1) {
-        if (header !== segmentPrefix(index, total, draft.id)) continue;
+        if (header !== segmentPrefix(index, total, source.draft.id)) continue;
         const link = matchingLink(body, settings.account);
         if (!link || (segments.has(index) && segments.get(index) !== link.url)) conflict = true;
         else segments.set(index, link.url);
@@ -143,16 +189,24 @@ export async function inspectGroup(api, settings, group) {
   const urls = [];
   for (let index = 1; segments.has(index); index += 1) urls.push(segments.get(index));
   if (urls.length !== segments.size) conflict = true;
+  // An older extension may have claimed a copy under a different queue ID before grouping existed.
+  const [existing] = activity;
+  const resumable = activity.length === 1 && existing.source.draft.id !== draft.id &&
+    owns(existing.message, holding, settings.publisher);
+  const workflow = resumable ? existing.source : canonical;
+  const currentMessage = resumable ? existing.message : canonicalMessage;
+  const otherActivity = activity.filter(({ source }) => source !== workflow);
+  const duplicateClaim = otherActivity.some(({ source }) => source.draft.id !== draft.id);
   const claimed = owns(currentMessage, holding, settings.publisher);
-  const pending = hasReaction(currentMessage, saving);
-  const needsReview = (review || earlierClaim) && !owns(currentMessage, verified, settings.publisher);
+  const pending = activity.some(({ message }) => hasReaction(message, saving));
+  const needsReview = duplicateClaim || ((review || otherActivity.length) && !owns(currentMessage, verified, settings.publisher));
   const state = published ? "posted" : conflict ? "conflict"
     : (hasReaction(currentMessage, saved) || (hasReaction(currentMessage, holding) && !claimed)) ? "review"
     : needsReview ? "review" : claimed ? "claimed"
     : urls.length ? "review" : draft.expiresAt !== null && draft.expiresAt < Date.now() ? "expired" : "ready";
 
   return {
-    id: draft.id, ts: draft.ts, state, pending, claimed, signature: signature(draft),
+    id: draft.id, sourceId: workflow.draft.id, ts: workflow.draft.ts, state, pending, claimed, duplicateClaim, signature: signature(draft),
     step: urls.length, total, urls, publishedUrl: published, text: draft.texts[urls.length],
     target: urls.length ? xLink(urls.at(-1)) : draft.target,
   };
@@ -170,7 +224,15 @@ export async function claimDraft(api, settings, group) {
 }
 
 export function xDestination(view) {
-  return view.target?.url ?? compose;
+  if (typeof view.text !== "string" || !view.text.trim()) return null;
+  const url = new URL(composeIntent);
+  url.searchParams.set("text", view.text);
+  if (view.target) {
+    const target = xLink(view.target.url);
+    if (!target || target.id !== view.target.id) return null;
+    url.searchParams.set("in_reply_to", target.id);
+  }
+  return url.href;
 }
 
 export async function saveLink(api, settings, group, before, address) {
@@ -179,7 +241,9 @@ export async function saveLink(api, settings, group, before, address) {
   const checked = await inspectGroup(api, settings, group);
   if (checked.state === "posted") return checked;
   if (checked.pending) throw new Error("A Slack receipt may already be pending. Check the thread before clearing the 📝 reaction.");
-  if (checked.step !== before.step || checked.signature !== before.signature) throw new Error("This draft changed. Check it again before saving a link.");
+  if (checked.ts !== before.ts || checked.step !== before.step || checked.signature !== before.signature) {
+    throw new Error("This draft changed. Check it again before saving a link.");
+  }
   if (!["claimed", "review"].includes(checked.state)) throw new Error("Claim the draft before saving a published link.");
   await react(api, settings, checked, saving);
 
@@ -187,25 +251,25 @@ export async function saveLink(api, settings, group, before, address) {
   try {
     const latest = await inspectGroup(api, settings, group);
     if (latest.state === "posted" || latest.urls.includes(supplied.url)) {
-      await react(api, settings, latest, saving, "remove");
+      await react(api, settings, checked, saving, "remove");
       return latest;
     }
-    if (latest.step !== checked.step || latest.signature !== checked.signature ||
+    if (latest.ts !== checked.ts || latest.step !== checked.step || latest.signature !== checked.signature ||
         !["claimed", "review"].includes(latest.state)) {
       throw new Error("This draft changed on another device. Check it again.");
     }
     if (latest.target?.id === supplied.id) throw new Error("Paste the new post’s link, not the reply target.");
     const urls = [...latest.urls, supplied.url];
-    const final = latest.state === "review" || urls.length === latest.total;
+    const final = urls.length === latest.total;
     const text = final
       ? [receiptText(latest.ts, urls[0]), ...urls.slice(1).map((url) => `<${url}|${url}>`)].join("\n")
-      : `${segmentPrefix(urls.length, latest.total, latest.id)}\n<${supplied.url}|${supplied.url}>`;
+      : `${segmentPrefix(urls.length, latest.total, latest.sourceId)}\n<${supplied.url}|${supplied.url}>`;
     responseAttempted = true;
     await api("chat.postMessage", { channel: settings.channel, thread_ts: latest.ts, text, unfurl_links: false, unfurl_media: false });
     if (final) await react(api, settings, latest, saved).catch(() => {});
     const pending = !(await react(api, settings, latest, saving, "remove").then(() => true, () => false));
     return {
-      ...latest, state: final ? "posted" : "claimed", pending, urls, step: urls.length,
+      ...latest, state: final ? "posted" : latest.state, pending, urls, step: urls.length,
       publishedUrl: final ? urls[0] : null,
       text: group[0].draft.texts[urls.length], target: supplied, openedHere: before.openedHere,
     };
@@ -220,17 +284,18 @@ export async function saveLink(api, settings, group, before, address) {
 
 export async function releaseAfterVerification(api, settings, group) {
   const checked = await inspectGroup(api, settings, group);
+  if (checked.duplicateClaim) throw new Error("Resolve the duplicate claims in Slack before returning this draft.");
   if (checked.pending || checked.step || !["claimed", "review"].includes(checked.state)) {
     throw new Error("This draft has a pending receipt or evidence of publication. Check the Slack thread.");
   }
   await react(api, settings, checked, saving);
   try {
     const latest = await inspectGroup(api, settings, group);
-    if (latest.step || !["claimed", "review"].includes(latest.state)) {
+    if (latest.ts !== checked.ts || latest.duplicateClaim || latest.step || !["claimed", "review"].includes(latest.state)) {
       throw new Error("This draft changed. Refresh it before clearing a claim.");
     }
     if (latest.state === "review") {
-      await react(api, settings, latest, verified).catch((error) => {
+      await react(api, settings, { ts: group[0].draft.ts }, verified).catch((error) => {
         if (error.code !== "already_reacted") throw error;
       });
     }

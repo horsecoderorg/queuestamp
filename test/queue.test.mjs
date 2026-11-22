@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { claimDraft, inspectGroup, loadQueue, previewGroup, releaseAfterVerification, saveLink } from "../extension/queue.mjs";
+import { activeQueue, claimDraft, inspectGroup, loadQueue, previewGroup, releaseAfterVerification, saveLink, xDestination } from "../extension/queue.mjs";
 
 const settings = {
   channel: "CQUEUE0001", account: "author", publisher: "UPUBLISHER",
@@ -56,11 +56,13 @@ function harness(messages, comments = {}, rejects = {}) {
 test("a Slack reaction grants one claim on the oldest copy across devices", async () => {
   const { api } = harness([
     command(first, "same"), command(copy, "same"),
+    command("1760000000.000005", "different-id"),
     command("1760000000.000003", "unknown", {}, "USOMEONE"),
     command("1760000000.000004", "future", { not_before: "2090-01-01T00:00:00Z" }),
   ]);
   const groups = await loadQueue(api, settings);
   assert.equal(groups.length, 1);
+  assert.equal(groups[0].length, 3);
   assert.equal(groups[0][0].draft.ts, first);
   assert.equal(previewGroup(groups[0], settings).state, "unchecked");
   const racers = await Promise.allSettled([claimDraft(api, settings, groups[0]), claimDraft(api, settings, groups[0])]);
@@ -69,13 +71,89 @@ test("a Slack reaction grants one claim on the oldest copy across devices", asyn
 });
 
 test("checks repost threads for an old published receipt", async () => {
-  const { api } = harness([command(first, "same"), command(copy, "same")], {
+  const { api } = harness([command(first, "original"), { ...command(copy, "requeued"), reply_count: 1 }], {
     [copy]: [{ ts: "1760000200.000001", user: "UMONITORD", text: "posted <" + link1 + "> (verified later)" }],
   });
   const [group] = await loadQueue(api, settings);
   const view = await claimDraft(api, settings, group);
   assert.equal(view.state, "posted");
   assert.equal(view.publishedUrl, link1);
+  assert.deepEqual(await activeQueue(api, settings, [group]), []);
+});
+
+test("separates identical reply text with another target, approval, or schedule", async () => {
+  const reply = {
+    kind: "reply", post_url: target, target_author: "target",
+    in_reply_to_post_id: "1963000000000000000", conversation_id: "1963000000000000000",
+  };
+  const { api } = harness([
+    command(first, "original", reply), command(copy, "requeued", reply),
+    command("1760000000.000003", "another-target", {
+      ...reply, post_url: "https://x.com/target/status/1963000000000000001", in_reply_to_post_id: "1963000000000000001",
+    }),
+    command("1760000000.000004", "approved-again", { ...reply, approved_at: "2025-10-09T10:01:00Z" }),
+    command("1760000000.000005", "rescheduled", { ...reply, not_before: "2025-10-10T12:00:00Z" }),
+  ]);
+  const groups = await loadQueue(api, settings);
+  assert.deepEqual(groups.map((group) => group.map(({ draft }) => draft.id)), [
+    ["original", "requeued"], ["another-target"], ["approved-again"], ["rescheduled"],
+  ]);
+});
+
+test("continues an older claim and partial thread on a copy with a different queue ID", async () => {
+  const drafts = { texts: ["First segment", "Second segment"] };
+  const { api, sent } = harness([command(first, "original", drafts), command(copy, "requeued", drafts)]);
+  const [group] = await loadQueue(api, settings);
+  const oldGroup = group.filter(({ draft }) => draft.id === "requeued");
+  const oldClaim = await claimDraft(api, settings, oldGroup);
+  await saveLink(api, settings, oldGroup, oldClaim, link1);
+
+  const combined = await claimDraft(api, settings, group);
+  assert.equal(combined.state, "claimed");
+  assert.equal(combined.openedHere, undefined);
+  assert.equal(combined.id, "original");
+  assert.equal(combined.sourceId, "requeued");
+  assert.equal(combined.ts, copy);
+  assert.equal(combined.step, 1);
+  const complete = await saveLink(api, settings, group, combined, link2);
+  assert.equal(complete.state, "posted");
+  assert.equal(sent[1].thread_ts, copy);
+  assert.deepEqual(await activeQueue(api, settings, await loadQueue(api, settings)), []);
+});
+
+test("holds the merged draft for review when an older extension claimed multiple copies", async () => {
+  const { api } = harness([command(first, "original"), command(copy, "requeued")]);
+  const [group] = await loadQueue(api, settings);
+  for (const source of group) await claimDraft(api, settings, [source]);
+  const combined = await claimDraft(api, settings, group);
+  assert.equal(combined.state, "review");
+  assert.equal(combined.duplicateClaim, true);
+  await assert.rejects(releaseAfterVerification(api, settings, group), /Resolve the duplicate claims/);
+});
+
+test("a confirmed Slack receipt hides the reply after refresh even if its completion reaction failed", async () => {
+  const reply = command(first, "reply", {
+    kind: "reply", post_url: target, target_author: "target",
+    in_reply_to_post_id: "1963000000000000000", conversation_id: "1963000000000000000",
+  });
+  const { api: slack, sent } = harness([reply, command(copy, "untouched")]);
+  const threadReads = [];
+  const api = async (method, params) => {
+    if (method === "reactions.add" && params.name === "rocket") throw new Error("completion reaction failed");
+    if (method === "conversations.replies") threadReads.push(params.ts);
+    return slack(method, params);
+  };
+  const [group] = await loadQueue(api, settings);
+  const claim = await claimDraft(api, settings, group);
+  assert.equal((await saveLink(api, settings, group, claim, link1)).state, "posted");
+  assert.equal(sent.length, 1);
+  threadReads.length = 0;
+
+  const refreshed = await loadQueue(api, settings);
+  assert.equal(previewGroup(refreshed[0], settings).state, "claimed");
+  const remaining = await activeQueue(api, settings, refreshed);
+  assert.deepEqual(remaining.map(([{ draft }]) => draft.id), ["untouched"]);
+  assert.deepEqual(threadReads, [first]);
 });
 
 test("waits on uncertain old attempts and allows an explicit verified release", async () => {
@@ -97,6 +175,7 @@ test("saves a thread across devices and writes one completion receipt", async ()
   assert.equal(one.step, 1);
   assert.equal(one.text, "Two");
   assert.equal(one.target.url, link1);
+  assert.deepEqual(await activeQueue(api, settings, [group]), [group]);
   const elsewhere = await inspectGroup(api, settings, group);
   assert.equal(elsewhere.step, 1);
   const complete = await saveLink(api, settings, group, elsewhere, link2);
@@ -109,6 +188,25 @@ test("saves a thread across devices and writes one completion receipt", async ()
   assert.equal((await inspectGroup(api, settings, group)).state, "posted");
   assert.equal((await saveLink(api, settings, group, elsewhere, link2)).publishedUrl, link1);
   assert.equal(sent.length, 2);
+});
+
+test("a thread held for review completes only after all segment receipts", async () => {
+  const { api, sent } = harness([command(first, "review-thread", { texts: ["One", "Two", "Three"] })], {
+    [first]: [{ ts: "1760000200.000001", user: "UMONITORD", text: "unconfirmed interrupted_attempt" }],
+  });
+  const [group] = await loadQueue(api, settings);
+  const initial = await inspectGroup(api, settings, group);
+  assert.equal(initial.state, "review");
+  const one = await saveLink(api, settings, group, initial, link1);
+  assert.equal(one.state, "review");
+  assert.match(sent[0].text, /^Publishing Queue segment 1\/3/);
+  assert.deepEqual(await activeQueue(api, settings, [group]), [group]);
+  const two = await saveLink(api, settings, group, one, link2);
+  assert.equal(two.state, "review");
+  assert.match(sent[1].text, /^Publishing Queue segment 2\/3/);
+  const complete = await saveLink(api, settings, group, two, "https://x.com/author/status/1964000000000000002");
+  assert.equal(complete.state, "posted");
+  assert.match(sent[2].text, /^Published on X/);
 });
 
 test("keeps an uncertain receipt locked and checks the reply target", async () => {
@@ -126,4 +224,24 @@ test("keeps an uncertain receipt locked and checks the reply target", async () =
 
 test("pauses claims when Slack still has unread history", async () => {
   await assert.rejects(loadQueue(async () => ({ messages: [], has_more: true }), settings), /could not be scanned completely/);
+});
+
+test("passes draft text to the public X composer without changing it", () => {
+  const text = "First line: 100% & more #🏒\nSecond line.";
+  const url = new URL(xDestination({ text }));
+  assert.equal(url.origin, "https://x.com");
+  assert.equal(url.pathname, "/intent/tweet");
+  assert.equal(url.searchParams.get("text"), text);
+  assert.equal(url.searchParams.has("in_reply_to"), false);
+});
+
+test("prefills the reply with a matching target and stops on an invalid target", () => {
+  const text = "Exact approved reply.";
+  const id = "1963000000000000000";
+  const url = new URL(xDestination({ text, target: { id, url: target } }));
+  assert.equal(url.searchParams.get("text"), text);
+  assert.equal(url.searchParams.get("in_reply_to"), id);
+  assert.equal(xDestination({ text, target: { id: "1963000000000000001", url: target } }), null);
+  assert.equal(xDestination({ text, target: { id, url: "https://example.com/status/" + id } }), null);
+  assert.equal(xDestination({ text: "" }), null);
 });

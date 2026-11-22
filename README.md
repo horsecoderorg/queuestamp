@@ -1,6 +1,6 @@
 # Publishing Queue in Chrome
 
-A Chrome side panel that connects directly to Slack through OAuth with PKCE. Chrome runs all application code. Slack holds claim reactions and receipts. X receives posts and replies through its signed-in tab when you click Post or Reply.
+A Chrome side panel that connects directly to Slack through OAuth with PKCE. Chrome runs all application code. Slack holds claim reactions and receipts. At your instruction, the extension opens an approved draft in the signed-in X web app and clicks **Post** or **Reply**.
 
 ## Install on a device
 
@@ -9,16 +9,19 @@ A Chrome side panel that connects directly to Slack through OAuth with PKCE. Chr
 3. In your existing Publishing Queue app in [Slack Your Apps](https://api.slack.com/apps), add the redirect URL from the extension under **OAuth & Permissions** and save it. Do this once for the Slack app. If you use a new app, **Copy Slack manifest** provides the matching user scopes and PKCE setting.
 4. Click **Connect Slack** in the Chrome panel. Use the same publishing Slack account on every device. Each Chrome profile authorizes Slack separately.
 
-The package has a fixed Chrome extension ID, so the same redirect works on a different desktop Chrome profile or network. It requires Chrome 116 or later.
+The package has a fixed Chrome extension ID, so the same redirect works on a different desktop Chrome profile or network. It requires Chrome 116 or later. To upgrade an unpacked install, replace the files in the same folder and click **Reload** for Publishing Queue in `chrome://extensions`.
 
 ## Work the queue
 
-- **Load queue** reads the configured Slack channel. Trusted `x-persona-enqueue` commands retain their existing approval and scheduling fields. Previously approved plain text drafts still use a ✅ reaction.
-- **Check and claim** checks the source threads for publication receipts, then adds a claim reaction to the earliest Slack message with that queue ID. Slack rejects a second claim from the same publishing account. Keep the source Slack message so the claim stays visible.
-- Copy the draft, open X, and publish in X. Paste its link back into the panel to write the Slack receipt. For a thread, record each link before continuing to the next segment.
+- **Load queue** reads the configured Slack channel and checks indicated threads for publication receipts. Copies of a trusted `x-persona-enqueue` command with the same approved text, target, approval time, and schedule share a single row, even when they have different queue IDs. A receipt on any copy completes the whole group. Previously approved plain text drafts still use a ✅ reaction.
+- **Claim and publish on X** checks the source threads, claims the earliest copy of the queue item, then clicks the X composer button after verifying the account, draft text, and reply target. Chrome asks for access to `x.com` the first time you publish.
+- After the X click, Publishing Queue looks for the published draft and retries while X updates its timelines. When you reply to your own post, the extension starts on the parent’s page and checks your profile as a fallback. Every reply is checked against its exact parent before the link is recorded in Slack. For a thread, publish each next segment from the panel after its predecessor is recorded.
+- If X has yet to show a matching publication, the claim stays in place. Select the draft and click **Verify on X and save** to check an earlier attempt from this Chrome profile without publishing again. To verify a particular result, paste its permalink into **Published X link** and click **Save X link to Slack**. The extension checks the link before recording the receipt.
 - An ambiguous older attempt is held for review. Check X and record the published link, or return the draft after verifying that it was never published.
 - Finish or reconcile any draft started in the former hosted queue before switching. Claims from that version that never reached Slack are visible only in that version. Keep the old publisher paused during the cutover.
 
+X prohibits scripted website automation and may suspend accounts that use it. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
+
 ## Verify
 
-Run `npm test` from the source checkout to test the OAuth exchange, canonical claims, receipt handling, and thread progress with simulated Slack responses.
+Run `npm test` for the unit suite. The [verification guide](verification/README.md) covers the browser test and the TLA+/TLC model for a standalone post, a reply to another account, and a three-post thread.

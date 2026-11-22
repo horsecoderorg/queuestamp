@@ -60,7 +60,7 @@ export function readMonitordDraft(message, now = Date.now(), rejected = (_reason
     return fail("target");
   }
 
-  return { id: args.id, ts: message.ts, texts, target, expiresAt, availableAt: Math.max(approvalTime, dueTime),
+  return { id: args.id, ts: message.ts, texts, target, expiresAt, approvedAt: approvalTime, availableAt: Math.max(approvalTime, dueTime),
     conversationId: args.conversation_id == null ? null : String(args.conversation_id) };
 }
 
