@@ -54,5 +54,9 @@ code { display: block; overflow-wrap: anywhere; padding: 8px; border-radius: 7px
 .draft-item { width: 100%; min-width: 0; text-align: left; background: #fff; color: var(--ink); border-color: var(--line); }
 .draft-item:hover, .draft-item[aria-pressed="true"] { color: var(--ink); background: #eaf4ee; border-color: #8caf9d; }
 .draft-label { display: block; color: var(--muted); font-size: .81rem; margin-bottom: 3px; }
+.draft-heading, .review-meta { display: flex; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; }
+.queue-age, .review-meta { color: var(--muted); font-size: .78rem; font-weight: 500; }
+.queue-age { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.review-meta { margin: -4px 0 8px; }
 .timing { margin: 4px 0 0; }
 .excerpt { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

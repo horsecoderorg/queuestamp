@@ -4,13 +4,14 @@ import { activeQueue, claimDraft, inspectGroup, loadQueue, previewGroup, release
 import { clickComposer } from "./x-composer.mjs";
 import { findPublication } from "./x-verification.mjs";
 import { earliestBatchTime, waitUntil } from "./batch.mjs";
+import { queueAge, xEvidenceLabel } from "./queue-display.mjs";
 
 const ui = (id) => document.getElementById(id);
 const defaults = { clientId: "", channel: "", senders: [], receiptSenders: [], publisher: "", account: "" };
 const memberPattern = /^[UBWA][A-Z0-9]+$/;
 const labels = {
-  unchecked: "Check thread", ready: "Ready", claimed: "In progress", review: "Verify on X",
-  posted: "Published", expired: "Expired", conflict: "Conflicting drafts",
+  unchecked: "Unchecked", ready: "Ready", claimed: "Claimed", review: "Needs review",
+  posted: "Receipt recorded", expired: "Expired", conflict: "Conflicting drafts",
   scheduled: "Scheduled", invalidTiming: "Invalid wait time",
 };
 let settings = { ...defaults };
@@ -139,11 +140,15 @@ async function recoverLocalClaim(view) {
   const digest = await fingerprint(view);
   const attempt = stored[submission];
   const attempted = sameSubmission(attempt, digest);
-  return { ...view, openedHere: stored[claim] === digest, attempted, startedAt: attempted ? attempt?.startedAt : null };
+  const matchedX = attempted ? attempt?.matchedX : null;
+  return {
+    ...view, openedHere: stored[claim] === digest, attempted, startedAt: attempted ? attempt?.startedAt : null,
+    matchedX, receiptUnconfirmed: Boolean(matchedX),
+  };
 }
 
 function publishable(view) {
-  return view.state === "claimed" && view.openedHere && !view.pending && !view.attempted;
+  return view.state === "claimed" && view.openedHere && !view.pending && !view.attempted && !view.matchedX;
 }
 
 async function claimLocally(group) {
@@ -173,6 +178,13 @@ async function waitForXTab(tabId, expectedPath) {
 }
 
 async function recordLink(group, view, link) {
+  views.set(view.id, { ...view, matchedX: link, receiptUnconfirmed: true });
+  ui("published-link").value = link;
+  if (view.openedHere) {
+    await chrome.storage.local.set({
+      [submissionKey(view)]: { digest: await fingerprint(view), startedAt: view.startedAt ?? null, matchedX: link },
+    });
+  }
   const updated = await saveLink(api, settings, group, view, link);
   views.set(view.id, updated);
   ui("receipt").reset();
@@ -253,6 +265,7 @@ async function findXLink(view, { suppliedLink = "", probe = false } = {}) {
     if (exact) throw new Error("X did not verify this link against the draft and its reply target.");
     if (parentUnconfirmed) throw new Error("X showed matching text, but the reply page did not confirm the exact parent. Try verifying the published link directly.");
     if (probe && readable) return null;
+    if (readable) views.set(view.id, { ...view, xChecked: true });
     throw new Error("X did not show one matching publication. Paste the published link to verify that exact post.");
   }
   return link;
@@ -260,7 +273,6 @@ async function findXLink(view, { suppliedLink = "", probe = false } = {}) {
 
 async function verifyOnX(group, view, suppliedLink = "") {
   const link = await findXLink(view, { suppliedLink });
-  ui("published-link").value = link;
   return recordLink(group, view, link);
 }
 
@@ -304,9 +316,25 @@ async function submitInX(group, view, signal) {
   });
 }
 
+function slackState(view) {
+  if (view.pending) return "Receipt pending";
+  if (view.receiptUnconfirmed) return "Receipt unconfirmed";
+  return labels[view.state];
+}
+
+function setQueueTime(element, timestamp, now = Date.now()) {
+  const date = new Date(Number(timestamp) * 1000);
+  element.classList.add("queue-age");
+  element.dateTime = date.toISOString();
+  element.dataset.queuedAt = timestamp;
+  element.title = date.toLocaleString();
+  element.textContent = queueAge(timestamp, now);
+}
+
 function queueUi() {
   const list = ui("drafts");
   const scrollTop = list.scrollTop;
+  const now = Date.now();
   list.replaceChildren();
   for (const group of groups) {
     const item = first(group);
@@ -321,13 +349,20 @@ function queueUi() {
     const label = document.createElement("span");
     label.className = "draft-label";
     const kind = item.total > 1 ? `Thread · ${item.total} posts` : item.target ? `Reply to @${item.target.handle}` : "Original post";
-    const state = view.matchedX ? "Match found on X" : view.pending ? "Receipt pending" : view.attempted ? "Needs X verification"
-      : view.xChecked ? `${labels[view.state]} · No match on X` : labels[view.state];
-    label.textContent = `${kind} · ${state}`;
+    label.textContent = kind;
+    const age = document.createElement("time");
+    setQueueTime(age, item.ts, now);
+    const heading = document.createElement("span");
+    heading.className = "draft-heading";
+    heading.append(label, age);
     const text = document.createElement("span");
     text.className = "excerpt";
     text.textContent = item.text;
-    button.append(label, text);
+    const state = document.createElement("span");
+    state.className = "draft-label timing";
+    state.textContent = [`Slack · ${slackState(view)}`, xEvidenceLabel(view)].filter(Boolean).join("  |  ");
+    if (view.xChecked) state.title = "No matching publication was visible during the X check.";
+    button.append(heading, text, state);
     if (item.waitMs > 0 || item.availableAt > Date.now()) {
       const timing = document.createElement("span");
       timing.className = "draft-label timing";
@@ -376,7 +411,9 @@ function reviewUi() {
   const canSave = Boolean(view.signature) && ["claimed", "review"].includes(view.state) && !view.pending;
   const showReview = view.state === "review" || view.pending || view.attempted ||
     (view.state === "claimed" && !view.openedHere) || view.state === "conflict";
-  ui("draft-state").textContent = view.pending ? "Receipt pending" : view.attempted ? "Verify on X" : labels[view.state];
+  ui("draft-state").textContent = `Slack · ${slackState(view)}`;
+  show("draft-x-state", xEvidenceLabel(view));
+  setQueueTime(ui("draft-age"), item.group[0].draft.ts);
   ui("review-title").textContent = view.total > 1
     ? `Thread · post ${Math.min((view.step ?? 0) + 1, view.total)} of ${view.total}`
     : view.target ? "Review reply" : "Review post";
@@ -395,7 +432,7 @@ function reviewUi() {
   ui("open-x").hidden = busy || !destination;
   ui("open-x").href = destination || "#";
   ui("receipt").hidden = !canSave;
-  ui("release").hidden = !canSave || Boolean(view.step) || view.duplicateClaim;
+  ui("release").hidden = !canSave || Boolean(view.step) || view.duplicateClaim || Boolean(view.matchedX);
   ui("more-actions").hidden = !canPublish && ui("release").hidden;
   let hint = "";
   if (view.pending) hint = "A Slack receipt may be pending. Check its thread before clearing the 📝 reaction.";
@@ -460,13 +497,16 @@ async function processBatchItem(entry, publish, signal) {
       throw new Error("This draft is held by another device. Check X and Slack before continuing.");
     }
 
-    const link = await findXLink(view, { probe: !view.attempted });
+    const link = await findXLink(view, { suppliedLink: view.matchedX || "", probe: !view.attempted });
     if (signal.aborted) return false;
     if (link) {
       if (view.state === "ready") {
         view = await claimLocally(group);
         if (view.state === "posted") break;
-        if (!view.openedHere) throw new Error("This draft was claimed elsewhere while checking X.");
+        if (!view.openedHere) {
+          views.set(view.id, { ...view, matchedX: link });
+          throw new Error("This draft was claimed elsewhere while checking X.");
+        }
       }
       if (!["claimed", "review"].includes(view.state) || (view.state === "claimed" && !view.openedHere)) {
         views.set(view.id, { ...view, matchedX: link });
@@ -641,7 +681,7 @@ ui("verify").addEventListener("click", () => void runPublishing(async () => {
   if (!view.openedHere || !view.attempted || view.pending) return;
   await navigator.locks.request(submissionKey(view), { ifAvailable: true }, async (lock) => {
     if (!lock) throw new Error("This X submission is already being checked in another panel.");
-    await verifyOnX(group, view, suppliedLink);
+    await verifyOnX(group, view, suppliedLink || view.matchedX || "");
   });
 }));
 ui("publish").addEventListener("click", () => void runPublishing(async () => {
@@ -701,3 +741,7 @@ session = stored.session;
 fillSettings();
 openSettings(!usable());
 render();
+setInterval(() => {
+  const now = Date.now();
+  for (const time of document.querySelectorAll("time.queue-age")) time.textContent = queueAge(time.dataset.queuedAt, now);
+}, 60000);

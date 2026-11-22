@@ -183,6 +183,7 @@ try {
     } else if (method === "reactions.remove") {
       msg.reactions = msg.reactions.filter((reaction) => reaction.name !== params.get("name"));
     } else if (method === "chat.postMessage") {
+      if (msg.ts === "1763630000.000026") return route.fulfill({ json: { ok: false, error: "ratelimited" } });
       slackReceipts.push({ thread_ts: msg.ts, user: publisher, recordedAt: Date.now(),
         ts: `1763630010.${String(slackReceipts.length).padStart(6, "0")}`, text: params.get("text") });
     } else throw new Error(`Unexpected Slack method ${method}`);
@@ -353,6 +354,37 @@ try {
   await panel.getByText("This draft is held by another device.", { exact: false }).waitFor();
   assert.equal(clickTimes.has("Unselected draft fixture"), false);
   console.log("Passed: selected-only publishing, queue order, both Slack wait fields, verified X recovery, and stopping a scheduled batch before it publishes.");
+
+  const receiptBlocked = makeMessage("blocked-receipt", "1763630000.000026", "X found and Slack receipt blocked fixture");
+  messages.push(receiptBlocked);
+  const blockedLink = "https://x.com/author/status/1964000000000000098";
+  published.unshift({ id: blockedLink.split("/").at(-1), text: "X found and Slack receipt blocked fixture", target: "", date: new Date().toISOString() });
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  await select("Claimed on another device fixture").uncheck();
+  await panel.getByRole("button", { name: "Verify selected on X" }).click();
+  await panel.getByText("X check complete · 0 jobs complete").waitFor({ timeout: 15000 });
+  assert.match(await draft("Unselected draft fixture").innerText(), /Slack · Ready.*No match on X/s);
+  const age = draft("Unselected draft fixture").locator("time");
+  assert.match(await age.innerText(), /^Queued \d+[dhm] ago$/);
+  assert.equal(await age.getAttribute("datetime"), new Date(Number(unselected.ts) * 1000).toISOString());
+  await select("Unselected draft fixture").uncheck();
+  await select("X found and Slack receipt blocked fixture").check();
+  const attemptsBeforeReceiptCheck = clicks.length;
+  await panel.getByRole("button", { name: "Verify selected on X" }).click();
+  await panel.getByRole("alert").waitFor({ timeout: 20000 });
+  assert.match(await draft("X found and Slack receipt blocked fixture").innerText(), /Slack · Receipt unconfirmed.*Verified on X/s);
+  assert.equal(await panel.locator("#published-link").inputValue(), blockedLink);
+  assert.equal(await panel.getByRole("button", { name: "Publish on X", exact: true }).isVisible(), false);
+  assert.equal(clicks.length, attemptsBeforeReceiptCheck);
+  assert.equal(slackReceipts.some((receipt) => receipt.thread_ts === receiptBlocked.ts), false);
+  await panel.reload();
+  await panel.getByRole("button", { name: "Load queue" }).click();
+  await draft("X found and Slack receipt blocked fixture").click();
+  await panel.getByRole("button", { name: "Check Slack thread" }).click();
+  await panel.getByText("Slack · Receipt unconfirmed", { exact: true }).waitFor();
+  assert.equal(await panel.getByRole("link", { name: "View published post" }).getAttribute("href"), blockedLink);
+  assert.equal(await panel.getByRole("button", { name: "Publish on X", exact: true }).isVisible(), false);
+  console.log("Passed: queue age and independent X evidence when Slack writeback is unconfirmed.");
 } finally {
   await context?.close();
   server.close();
