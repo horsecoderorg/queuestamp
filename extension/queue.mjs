@@ -26,7 +26,7 @@ function asDraft(message, settings) {
   if (!draft || !approvedBy(message, settings.publisher)) return null;
   return {
     ...draft, id: `slack:${draft.ts}`, texts: [draft.text], availableAt: 0,
-    expiresAt: null, conversationId: null,
+    expiresAt: null, waitMs: 0, conversationId: null,
   };
 }
 
@@ -35,17 +35,17 @@ function signature(draft) {
 }
 
 function approvalKey(draft) {
-  return JSON.stringify([draft.approvedAt, draft.availableAt, draft.expiresAt, signature(draft)]);
+  return JSON.stringify([draft.approvedAt, draft.availableAt, draft.expiresAt, draft.waitMs, signature(draft)]);
 }
 
-function groupRequeues(groups) {
+function groupRequeues(groups, includeScheduled) {
   const ordered = (left, right) => left.draft.ts.localeCompare(right.draft.ts);
   const now = Date.now();
   const byApproval = new Map();
   for (const group of groups) {
     group.sort(ordered);
     const { draft } = group[0];
-    if (draft.availableAt > now) continue;
+    if (!includeScheduled && draft.availableAt > now) continue;
     const key = draft.approvedAt === undefined ? draft.id : approvalKey(draft);
     const copies = byApproval.get(key) ?? [];
     copies.push(...group);
@@ -55,7 +55,7 @@ function groupRequeues(groups) {
     .sort(([left], [right]) => ordered(left, right));
 }
 
-export async function loadQueue(api, settings) {
+export async function loadQueue(api, settings, { includeScheduled = false } = {}) {
   const groups = new Map();
   const seen = new Set();
   let cursor = "";
@@ -76,7 +76,7 @@ export async function loadQueue(api, settings) {
     }
     cursor = result.response_metadata?.next_cursor?.trim() ?? "";
     if (!cursor && result.has_more && messages.length) latest = messages.at(-1).ts;
-    else if (!cursor && !result.has_more) return groupRequeues(groups.values());
+    else if (!cursor && !result.has_more) return groupRequeues(groups.values(), includeScheduled);
     else if (!cursor) break;
   }
   throw new Error("Slack history could not be scanned completely. Claims are paused until the extension can check for reposted queue IDs.");
@@ -102,12 +102,15 @@ export function previewGroup(group, settings) {
   return {
     id: first.draft.id,
     ts: first.draft.ts,
+    approval: approvalKey(first.draft), availableAt: first.draft.availableAt, expiresAt: first.draft.expiresAt, waitMs: first.draft.waitMs,
     text: first.draft.texts[0],
     target: first.draft.target,
     total: first.draft.texts.length,
     state: group.some(({ message }) => owns(message, saved, settings.publisher)) ? "posted"
       : conflict ? "conflict"
       : group.some(({ message }) => hasReaction(message, holding)) ? "claimed"
+      : first.draft.expiresAt !== null && first.draft.expiresAt < Date.now() ? "expired"
+      : first.draft.waitMs === null ? "invalidTiming" : first.draft.availableAt > Date.now() ? "scheduled"
       : "unchecked",
   };
 }
@@ -203,7 +206,8 @@ export async function inspectGroup(api, settings, group) {
   const state = published ? "posted" : conflict ? "conflict"
     : (hasReaction(currentMessage, saved) || (hasReaction(currentMessage, holding) && !claimed)) ? "review"
     : needsReview ? "review" : claimed ? "claimed"
-    : urls.length ? "review" : draft.expiresAt !== null && draft.expiresAt < Date.now() ? "expired" : "ready";
+    : urls.length ? "review" : draft.expiresAt !== null && draft.expiresAt < Date.now() ? "expired"
+    : draft.waitMs === null ? "invalidTiming" : draft.availableAt > Date.now() ? "scheduled" : "ready";
 
   return {
     id: draft.id, sourceId: workflow.draft.id, ts: workflow.draft.ts, state, pending, claimed, duplicateClaim, signature: signature(draft),

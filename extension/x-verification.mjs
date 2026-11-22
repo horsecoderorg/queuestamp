@@ -23,11 +23,13 @@ export async function findPublication({ account, text, notBefore, targetId, page
     return [...element.childNodes].map(rendered).join("");
   };
   const deadline = Date.now() + timeout;
+  let readable = false;
 
   do {
     if (location.origin !== "https://x.com" || location.pathname.toLowerCase() !== path.toLowerCase()) return {};
     const profile = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
-    if (profile && new URL(profile.href).pathname.toLowerCase() !== owner) return {};
+    if (profile && new URL(profile.href).pathname.toLowerCase() !== owner) return { accountMismatch: true };
+    readable ||= Boolean(profile);
     const articles = profile ? [...document.querySelectorAll(articleSelector)] : [];
     const parent = lookingAtParent ? articles.find((article) => stamp(article)?.id === targetId) : null;
     const parentCell = parent?.closest('[data-testid="cellInnerDiv"]');
@@ -58,5 +60,5 @@ export async function findPublication({ account, text, notBefore, targetId, page
     if (Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, 250));
   } while (true);
-  return {};
+  return { readable };
 }

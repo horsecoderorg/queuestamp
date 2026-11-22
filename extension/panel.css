@@ -44,9 +44,15 @@ code { display: block; overflow-wrap: anywhere; padding: 8px; border-radius: 7px
 .tag { background: #e8f2ed; color: var(--dark); border-radius: 6px; font-size: .8rem; padding: 3px 7px; white-space: nowrap; }
 .target { display: inline-block; font-size: .86rem; margin-bottom: 8px; }
 .draft { padding: 11px; border: 1px solid var(--line); background: #f7faf8; border-radius: 9px; overflow-wrap: anywhere; white-space: pre-wrap; }
-#release { margin-top: 8px; }
-#drafts { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; }
-.draft-item { width: 100%; text-align: left; background: #fff; color: var(--ink); border-color: var(--line); }
+.batch-toolbar { padding: 10px 12px; margin-bottom: 12px; border-radius: 10px; background: #eef5f0; }
+.batch-toolbar .actions { margin: 6px 0; }
+.batch-toolbar .small { margin: 0; }
+.batch-status { margin: 0 0 10px; font-size: .88rem; font-weight: 620; font-variant-numeric: tabular-nums; }
+#drafts { list-style: none; padding: 0; margin: 0; display: grid; gap: 6px; max-height: min(50vh, 32rem); overflow: auto; }
+.queue-row { display: grid; grid-template-columns: 24px minmax(0, 1fr); align-items: center; gap: 4px; }
+.batch-choice { width: 16px; height: 16px; margin: 0 3px; accent-color: var(--accent); }
+.draft-item { width: 100%; min-width: 0; text-align: left; background: #fff; color: var(--ink); border-color: var(--line); }
 .draft-item:hover, .draft-item[aria-pressed="true"] { color: var(--ink); background: #eaf4ee; border-color: #8caf9d; }
 .draft-label { display: block; color: var(--muted); font-size: .81rem; margin-bottom: 3px; }
+.timing { margin: 4px 0 0; }
 .excerpt { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

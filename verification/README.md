@@ -4,6 +4,8 @@
 
 The test loads the unpacked extension in a fresh Chromium profile. It runs the side panel’s UI and Chrome extension APIs against a local X site and intercepted Slack Web API calls. It checks the exact target for each reply, the order of a three-post thread, the Slack receipt on the original source, and that completed items stay out of the queue after a reload. It also checks duplicate source messages, a claim from another device, recovery from a verified link, and rejection of a wrong parent.
 
+The browser suite also checks selected-only batch publishing, both Slack pacing fields, an X-only verification pass, and stopping before the next submission. The TLC model covers the publication and receipt protocol for each job.
+
 From the repository root, with Node.js and OpenSSL installed, run:
 
 ```sh

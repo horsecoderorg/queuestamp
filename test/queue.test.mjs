@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { earliestBatchTime, waitUntil } from "../extension/batch.mjs";
 import { activeQueue, claimDraft, inspectGroup, loadQueue, previewGroup, releaseAfterVerification, saveLink, xDestination } from "../extension/queue.mjs";
 
 const settings = {
@@ -224,6 +225,25 @@ test("keeps an uncertain receipt locked and checks the reply target", async () =
 
 test("pauses claims when Slack still has unread history", async () => {
   await assert.rejects(loadQueue(async () => ({ messages: [], has_more: true }), settings), /could not be scanned completely/);
+});
+
+test("batch eligibility honors the queued absolute and relative waits", async () => {
+  const due = Date.now() + 60000;
+  const { api } = harness([
+    command(first, "paced", { not_before: new Date(due).toISOString(), wait_after_previous_minutes: 3 }),
+    command(copy, "invalid-wait", { wait_after_previous_minutes: -1 }),
+  ]);
+  const groups = await loadQueue(api, settings, { includeScheduled: true });
+  const draft = previewGroup(groups[0], settings);
+  assert.equal(draft.state, "scheduled");
+  assert.equal(earliestBatchTime(draft, 0), due);
+  assert.equal(earliestBatchTime(draft, due - 30000), due + 150000);
+  assert.equal((await claimDraft(api, settings, groups[0])).state, "scheduled");
+  const invalid = previewGroup(groups[1], settings);
+  assert.equal(invalid.state, "invalidTiming");
+  assert.throws(() => earliestBatchTime(invalid, 0), /invalid wait time/);
+  assert.equal((await claimDraft(api, settings, groups[1])).state, "invalidTiming");
+  assert.equal(await waitUntil(due, AbortSignal.abort(), () => assert.fail("already stopped")), false);
 });
 
 test("passes draft text to the public X composer without changing it", () => {

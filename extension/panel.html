@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Publishing Queue</title>
+  <title>Publishing workspace</title>
   <link rel="stylesheet" href="panel.css">
   <script type="module" src="panel.mjs"></script>
 </head>
 <body>
   <main>
     <header>
-      <div><h1>Publishing Queue</h1><p id="connection">Connect Slack to load your queue.</p></div>
+      <div><h1>Publishing workspace</h1><p id="connection">Connect Slack to load your queue.</p></div>
       <button id="settings-button" class="secondary" type="button" aria-expanded="false">Settings</button>
     </header>
     <p id="notice" class="notice" role="status" hidden></p>
@@ -41,6 +41,21 @@
         </div>
       </details>
     </section>
+    <section class="card queue-card" aria-labelledby="queue-title">
+      <div class="section-head"><h2 id="queue-title">Slack queue</h2><button id="load" type="button" class="secondary">Load queue</button></div>
+      <div id="batch-actions" class="batch-toolbar" hidden>
+        <p id="batch-count" class="small">0 selected</p>
+        <div class="actions">
+          <button id="batch-publish" type="button">Publish selected</button>
+          <button id="batch-verify" class="secondary" type="button">Verify selected on X</button>
+          <button id="batch-stop" class="secondary" type="button" hidden>Stop batch</button>
+        </div>
+        <p class="small">Keep this workspace open while a batch runs.</p>
+      </div>
+      <p id="batch-status" class="batch-status" role="status" hidden></p>
+      <p id="empty" class="small">Connect Slack to get started.</p>
+      <ul id="drafts"></ul>
+    </section>
     <section id="review" class="card review" aria-labelledby="review-title" hidden>
       <div class="section-head"><h2 id="review-title">Review draft</h2><span id="draft-state" class="tag"></span></div>
       <a id="target" class="target" href="#" target="_blank" rel="noreferrer" hidden></a>
@@ -51,19 +66,19 @@
         <button type="button" id="check" class="secondary" hidden>Check Slack thread</button>
         <button type="button" id="verify" hidden>Verify on X and save</button>
         <button type="button" id="publish" hidden>Publish on X</button>
-        <button type="button" id="copy-draft" class="secondary" hidden>Copy text</button>
-        <a id="open-x" class="button" href="#" target="_blank" rel="noreferrer" hidden>Open prefilled draft in X</a>
       </div>
       <form id="receipt" hidden>
         <label>Published X link<input id="published-link" type="url" required placeholder="https://x.com/handle/status/…"></label>
         <button id="save-link" type="submit">Save X link to Slack</button>
       </form>
-      <button id="release" class="text-button" type="button" hidden>Return unpublished draft</button>
-    </section>
-    <section class="card" aria-labelledby="queue-title">
-      <div class="section-head"><h2 id="queue-title">Slack queue</h2><button id="load" type="button" class="secondary">Load queue</button></div>
-      <p id="empty" class="small">Connect Slack, then load the queue.</p>
-      <ul id="drafts"></ul>
+      <details id="more-actions" hidden>
+        <summary>Other actions</summary>
+        <div class="actions">
+          <button type="button" id="copy-draft" class="secondary" hidden>Copy text</button>
+          <a id="open-x" class="button" href="#" target="_blank" rel="noreferrer" hidden>Open prefilled draft in X</a>
+          <button id="release" class="text-button" type="button" hidden>Return unpublished draft</button>
+        </div>
+      </details>
     </section>
   </main>
 </body>

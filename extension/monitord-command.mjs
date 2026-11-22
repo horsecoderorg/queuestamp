@@ -60,7 +60,10 @@ export function readMonitordDraft(message, now = Date.now(), rejected = (_reason
     return fail("target");
   }
 
-  return { id: args.id, ts: message.ts, texts, target, expiresAt, approvedAt: approvalTime, availableAt: Math.max(approvalTime, dueTime),
+  const minutes = args.wait_after_previous_minutes === undefined ? 0 : args.wait_after_previous_minutes;
+  const waitMs = typeof minutes === "number" && minutes >= 0 && Number.isSafeInteger(minutes * 60000)
+    ? minutes * 60000 : null;
+  return { id: args.id, ts: message.ts, texts, target, expiresAt, approvedAt: approvalTime, waitMs, availableAt: Math.max(approvalTime, dueTime),
     conversationId: args.conversation_id == null ? null : String(args.conversation_id) };
 }
 

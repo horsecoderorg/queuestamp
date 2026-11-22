@@ -3,6 +3,7 @@ import { authorizeSlack, callbackUrl, slack, slackManifest } from "./slack.mjs";
 import { activeQueue, claimDraft, inspectGroup, loadQueue, previewGroup, releaseAfterVerification, saveLink, xDestination } from "./queue.mjs";
 import { clickComposer } from "./x-composer.mjs";
 import { findPublication } from "./x-verification.mjs";
+import { earliestBatchTime, waitUntil } from "./batch.mjs";
 
 const ui = (id) => document.getElementById(id);
 const defaults = { clientId: "", channel: "", senders: [], receiptSenders: [], publisher: "", account: "" };
@@ -10,6 +11,7 @@ const memberPattern = /^[UBWA][A-Z0-9]+$/;
 const labels = {
   unchecked: "Check thread", ready: "Ready", claimed: "In progress", review: "Verify on X",
   posted: "Published", expired: "Expired", conflict: "Conflicting drafts",
+  scheduled: "Scheduled", invalidTiming: "Invalid wait time",
 };
 let settings = { ...defaults };
 let session;
@@ -17,6 +19,9 @@ let groups = [];
 let selected;
 let views = new Map();
 let busy = false;
+let loaded = false;
+const batchSelection = new Set();
+let batch;
 
 function show(id, value) {
   const element = ui(id);
@@ -98,6 +103,24 @@ function completionEntries(groups) {
   return Object.fromEntries(groups.flatMap((group) => group.map(({ draft }) => [completionKey(draft), true])));
 }
 
+function pacingKey() {
+  return `last-publication:${session.teamId}:${settings.channel}:${settings.account.toLowerCase()}`;
+}
+
+async function withWorkspaceLock(action) {
+  return navigator.locks.request(`${pacingKey()}:batch`, { ifAvailable: true }, async (lock) => {
+    if (!lock) throw new Error("Another panel is already publishing or checking this queue.");
+    return action();
+  });
+}
+
+function runPublishing(action) {
+  return run(async () => {
+    await requestXAccess();
+    return withWorkspaceLock(action);
+  });
+}
+
 async function fingerprint(view) {
   const bytes = new TextEncoder().encode(view.signature);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -121,6 +144,13 @@ async function recoverLocalClaim(view) {
 
 function publishable(view) {
   return view.state === "claimed" && view.openedHere && !view.pending && !view.attempted;
+}
+
+async function claimLocally(group) {
+  const view = await claimDraft(api, settings, group);
+  if (view.openedHere) await chrome.storage.local.set({ [claimKey(view)]: await fingerprint(view) });
+  views.set(view.id, view);
+  return view;
 }
 
 async function requestXAccess() {
@@ -147,15 +177,17 @@ async function recordLink(group, view, link) {
   views.set(view.id, updated);
   ui("receipt").reset();
   if (updated.state === "posted") {
-    await chrome.storage.local.set(completionEntries([group]));
+    batchSelection.delete(view.id);
+    await chrome.storage.local.set({ ...completionEntries([group]), [pacingKey()]: Date.now() });
     await chrome.storage.local.remove(claimKey(updated));
     show("notice", "Publication recorded in the original Slack thread.");
   } else if (updated.step === view.step) show("notice", "Slack already has this segment’s receipt.");
   else if (updated.state === "review" || updated.pending) show("notice", "Segment saved. Check the Slack thread before continuing.");
   else show("notice", "Segment saved. The next segment is ready.");
+  return updated;
 }
 
-async function verifyOnX(group, view, suppliedLink = "") {
+async function findXLink(view, { suppliedLink = "", probe = false } = {}) {
   const targetId = view.target?.id ?? "";
   const account = settings.account;
   const posts = `https://x.com/${account}`;
@@ -167,6 +199,7 @@ async function verifyOnX(group, view, suppliedLink = "") {
   }
   const checks = exact ? [[exact.url, 0]] : ownThread
     ? [[view.target.url, 0], [posts, 1250], [view.target.url, 3500], [profile, 0]] : [[profile, 0], [profile, 2500], [profile, 7000]];
+  const sources = probe ? checks.slice(0, ownThread ? 2 : 1) : checks;
   const notBefore = Math.floor(Math.max(Number(view.ts) * 1000, view.startedAt || 0) / 1000) * 1000;
   const options = { account, text: view.text, notBefore, targetId };
   let openedPage = checks[0][0];
@@ -180,20 +213,27 @@ async function verifyOnX(group, view, suppliedLink = "") {
     await waitForXTab(tab.id, new URL(openedPage).pathname);
     const [execution] = await chrome.scripting.executeScript({
       target: { tabId: tab.id }, func: findPublication, injectImmediately: true,
-      args: [{ ...options, page: openedPage, candidate }, ownThread || exact ? 11000 : 6500],
+      args: [{ ...options, page: openedPage, candidate }, probe ? 2500 : ownThread || exact ? 11000 : 6500],
     });
+    if (execution?.result?.accountMismatch) throw new Error(`Switch X to @${account} before continuing.`);
     return execution?.result;
   };
 
   show("notice", "Looking for the published draft on X…");
   let link;
   let parentUnconfirmed = false;
+  let readable = false;
+  let ambiguous = false;
   try {
-    for (const [index, [page, delay]] of checks.entries()) {
+    for (const [index, [page, delay]] of sources.entries()) {
       if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
       if (index) await navigate(page);
       const result = await lookup(exact?.url);
-      if (result?.ambiguous) break;
+      readable ||= Boolean(result?.readable);
+      if (result?.ambiguous) {
+        ambiguous = true;
+        break;
+      }
       if (!result?.url) continue;
       if (!targetId || exact) {
         link = result.url;
@@ -209,19 +249,26 @@ async function verifyOnX(group, view, suppliedLink = "") {
     show("notice", "");
   }
   if (!link) {
+    if (ambiguous) throw new Error("X showed multiple matches. Verify the exact published link before continuing.");
     if (exact) throw new Error("X did not verify this link against the draft and its reply target.");
     if (parentUnconfirmed) throw new Error("X showed matching text, but the reply page did not confirm the exact parent. Try verifying the published link directly.");
+    if (probe && readable) return null;
     throw new Error("X did not show one matching publication. Paste the published link to verify that exact post.");
   }
-  ui("published-link").value = link;
-  await recordLink(group, view, link);
+  return link;
 }
 
-async function submitInX(group, view) {
+async function verifyOnX(group, view, suppliedLink = "") {
+  const link = await findXLink(view, { suppliedLink });
+  ui("published-link").value = link;
+  return recordLink(group, view, link);
+}
+
+async function submitInX(group, view, signal) {
   const destination = xDestination(view);
   if (!destination) throw new Error("The X draft has missing text or an invalid reply target.");
   const key = submissionKey(view);
-  await navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
+  return navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
     if (!lock) throw new Error("This X submission is already running in another panel.");
     const digest = await fingerprint(view);
     if (sameSubmission((await chrome.storage.local.get(key))[key], digest)) {
@@ -231,8 +278,17 @@ async function submitInX(group, view) {
 
     const tab = await chrome.tabs.create({ url: destination });
     await waitForXTab(tab.id);
+    if (signal?.aborted) {
+      await chrome.tabs.remove(tab.id).catch(() => {});
+      return view;
+    }
     const startedAt = Date.now();
     await chrome.storage.local.set({ [key]: { digest, startedAt } });
+    if (signal?.aborted) {
+      await chrome.storage.local.remove(key);
+      await chrome.tabs.remove(tab.id).catch(() => {});
+      return view;
+    }
     const attempt = { ...view, attempted: true, startedAt };
     views.set(view.id, attempt);
     const [execution] = await chrome.scripting.executeScript({
@@ -244,12 +300,13 @@ async function submitInX(group, view) {
       views.set(view.id, view);
       throw new Error(execution.result.error);
     }
-    await verifyOnX(group, attempt);
+    return verifyOnX(group, attempt);
   });
 }
 
 function queueUi() {
   const list = ui("drafts");
+  const scrollTop = list.scrollTop;
   list.replaceChildren();
   for (const group of groups) {
     const item = first(group);
@@ -264,11 +321,20 @@ function queueUi() {
     const label = document.createElement("span");
     label.className = "draft-label";
     const kind = item.total > 1 ? `Thread · ${item.total} posts` : item.target ? `Reply to @${item.target.handle}` : "Original post";
-    label.textContent = `${kind} · ${view.attempted ? "Verify on X" : labels[view.state]}`;
+    const state = view.matchedX ? "Match found on X" : view.pending ? "Receipt pending" : view.attempted ? "Needs X verification"
+      : view.xChecked ? `${labels[view.state]} · No match on X` : labels[view.state];
+    label.textContent = `${kind} · ${state}`;
     const text = document.createElement("span");
     text.className = "excerpt";
     text.textContent = item.text;
     button.append(label, text);
+    if (item.waitMs > 0 || item.availableAt > Date.now()) {
+      const timing = document.createElement("span");
+      timing.className = "draft-label timing";
+      timing.textContent = [item.availableAt > Date.now() ? new Date(item.availableAt).toLocaleString() : "",
+        item.waitMs > 0 ? `${item.waitMs / 60000} min after previous job` : ""].filter(Boolean).join(" · ");
+      button.append(timing);
+    }
     button.addEventListener("click", () => {
       selected = item.id;
       ui("receipt").reset();
@@ -276,9 +342,22 @@ function queueUi() {
       show("notice", "");
       render();
     });
-    node.append(button);
+    const selectedForBatch = document.createElement("input");
+    selectedForBatch.type = "checkbox";
+    selectedForBatch.className = "batch-choice";
+    selectedForBatch.setAttribute("aria-label", `Select ${kind.toLowerCase()} ${item.text}`);
+    selectedForBatch.checked = batchSelection.has(item.id);
+    selectedForBatch.disabled = busy;
+    selectedForBatch.addEventListener("change", () => {
+      if (selectedForBatch.checked) batchSelection.add(item.id);
+      else batchSelection.delete(item.id);
+      renderBatchActions();
+    });
+    node.className = "queue-row";
+    node.append(selectedForBatch, button);
     list.append(node);
   }
+  list.scrollTop = scrollTop;
 }
 
 function current() {
@@ -303,9 +382,10 @@ function reviewUi() {
     : view.target ? "Review reply" : "Review post";
   ui("draft-text").textContent = view.text ?? item.group[0].draft.texts[0];
   const target = ui("target");
-  target.hidden = !view.target && !view.publishedUrl;
-  target.href = view.publishedUrl || view.target?.url || "#";
-  target.textContent = view.publishedUrl ? "View published post" : view.target ? `Open target post by @${view.target.handle}` : "";
+  const publishedUrl = view.publishedUrl || view.matchedX;
+  target.hidden = !view.target && !publishedUrl;
+  target.href = publishedUrl || view.target?.url || "#";
+  target.textContent = publishedUrl ? "View published post" : view.target ? `Open target post by @${view.target.handle}` : "";
   ui("claim").hidden = !canClaim;
   ui("check").hidden = canClaim || view.state === "posted";
   ui("verify").hidden = view.state !== "claimed" || view.pending || (view.signature && !view.attempted);
@@ -316,6 +396,7 @@ function reviewUi() {
   ui("open-x").href = destination || "#";
   ui("receipt").hidden = !canSave;
   ui("release").hidden = !canSave || Boolean(view.step) || view.duplicateClaim;
+  ui("more-actions").hidden = !canPublish && ui("release").hidden;
   let hint = "";
   if (view.pending) hint = "A Slack receipt may be pending. Check its thread before clearing the 📝 reaction.";
   else if (view.duplicateClaim) hint = "Multiple Slack copies have publishing activity. Check X and save the published link, or resolve the claims in Slack.";
@@ -329,19 +410,30 @@ function reviewUi() {
 function render() {
   ui("connection").textContent = usable() ? `Connected to ${session.teamName}` : "Connect Slack to load your queue.";
   ui("disconnect").hidden = !session;
-  ui("load").textContent = busy ? "Working…" : groups.length ? "Refresh queue" : "Load queue";
+  ui("load").textContent = loaded ? "Refresh queue" : "Load queue";
   queueUi();
   reviewUi();
   const count = ui("drafts").children.length;
   ui("empty").hidden = Boolean(count);
-  ui("empty").textContent = usable() ? "Load or refresh your approved Slack drafts." : "Connect Slack, then load the queue.";
+  ui("empty").textContent = !usable() ? "Connect Slack to get started."
+    : loaded ? "No active drafts in Slack." : "Load your approved drafts from Slack.";
   for (const button of document.querySelectorAll("button")) button.disabled = busy;
   ui("load").disabled = busy || !usable();
+  renderBatchActions();
+}
+
+function renderBatchActions() {
+  ui("batch-actions").hidden = !usable() || !loaded;
+  ui("batch-count").textContent = `${batchSelection.size} selected`;
+  ui("batch-publish").disabled = busy || !batchSelection.size;
+  ui("batch-verify").disabled = busy || !batchSelection.size;
+  ui("batch-stop").hidden = !batch;
+  ui("batch-stop").disabled = !batch || batch.signal.aborted;
 }
 
 async function refreshSelection() {
   if (!selected) throw new Error("Select a draft.");
-  const latest = await loadQueue(api, settings);
+  const latest = await loadQueue(api, settings, { includeScheduled: true });
   const group = latest.find(([{ draft }]) => draft.id === selected);
   if (!group) {
     groups = groups.filter(([{ draft }]) => draft.id !== selected);
@@ -349,6 +441,107 @@ async function refreshSelection() {
   }
   groups = groups.map((entry) => entry[0].draft.id === selected ? group : entry);
   return current();
+}
+
+async function processBatchItem(entry, publish, signal) {
+  selected = entry.id;
+  let { group } = await refreshSelection();
+  if (first(group).approval !== entry.approval) throw new Error("The selected Slack draft changed. Review it before continuing.");
+  let view = await recoverLocalClaim(await inspectGroup(api, settings, group));
+  views.set(view.id, view);
+  if (view.state === "posted") return true;
+  if (view.pending || view.state === "conflict") throw new Error("Resolve this item’s Slack state before continuing.");
+
+  while (view.state !== "posted" && !signal.aborted) {
+    if (publish && !view.attempted && !["ready", "claimed"].includes(view.state)) {
+      throw new Error(`${labels[view.state]}. Check this draft before continuing the batch.`);
+    }
+    if (publish && view.state === "claimed" && !view.openedHere) {
+      throw new Error("This draft is held by another device. Check X and Slack before continuing.");
+    }
+
+    const link = await findXLink(view, { probe: !view.attempted });
+    if (signal.aborted) return false;
+    if (link) {
+      if (view.state === "ready") {
+        view = await claimLocally(group);
+        if (view.state === "posted") break;
+        if (!view.openedHere) throw new Error("This draft was claimed elsewhere while checking X.");
+      }
+      if (!["claimed", "review"].includes(view.state) || (view.state === "claimed" && !view.openedHere)) {
+        views.set(view.id, { ...view, matchedX: link });
+        return false;
+      }
+      view = await recordLink(group, view, link);
+    } else if (!publish) {
+      views.set(view.id, { ...view, xChecked: true });
+      return false;
+    } else {
+      if (view.state === "ready") {
+        view = await claimLocally(group);
+        if (view.state === "posted") break;
+      } else {
+        const latest = await recoverLocalClaim(await inspectGroup(api, settings, group));
+        if (latest.state === "posted") {
+          view = latest;
+          break;
+        }
+        if (latest.ts !== view.ts || latest.step !== view.step) throw new Error("The Slack claim or receipt changed. Check the draft before continuing.");
+        view = latest;
+      }
+      if (signal.aborted) return false;
+      if (entry.expiresAt !== null && entry.expiresAt < Date.now()) throw new Error("This reply expired before it could be published.");
+      if (!publishable(view)) throw new Error("The Slack claim changed. Check the draft before continuing.");
+      view = await submitInX(group, view, signal);
+    }
+    if (view.pending || view.state === "review") throw new Error("Check the Slack receipt before continuing.");
+    if (!publish || signal.aborted || view.state === "posted") break;
+    ({ group } = await refreshSelection());
+    if (first(group).approval !== entry.approval) throw new Error("The thread changed in Slack. Review the remaining draft.");
+    const next = await recoverLocalClaim(await inspectGroup(api, settings, group));
+    if (next.state !== "posted" && next.step !== view.step) throw new Error("The thread receipt changed. Check Slack before continuing.");
+    view = next;
+  }
+  views.set(view.id, view);
+  return view.state === "posted";
+}
+
+async function runBatch(publish) {
+  const entries = groups.map(first).filter((item) => batchSelection.has(item.id));
+  if (!entries.length) return;
+  await requestXAccess();
+  const controller = new AbortController();
+  batch = controller;
+  renderBatchActions();
+  try {
+    await withWorkspaceLock(async () => {
+      let finished = 0;
+      for (const [index, entry] of entries.entries()) {
+        if (controller.signal.aborted) break;
+        const prefix = `${index + 1} of ${entries.length}`;
+        if (publish) {
+          const previous = (await chrome.storage.local.get(pacingKey()))[pacingKey()];
+          const readyAt = earliestBatchTime(entry, previous);
+          if (!await waitUntil(readyAt, controller.signal, (seconds) => {
+            show("batch-status", `${prefix} · Waiting ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
+          })) break;
+        }
+        show("batch-status", `${prefix} · ${publish ? "Checking and publishing" : "Checking X"}`);
+        if (await processBatchItem(entry, publish, controller.signal)) {
+          finished += 1;
+          batchSelection.delete(entry.id);
+        }
+        render();
+      }
+      show("batch-status", controller.signal.aborted ? `Batch stopped · ${finished} jobs complete`
+        : `${publish ? "Batch complete" : "X check complete"} · ${finished} jobs complete`);
+    });
+  } catch (error) {
+    show("batch-status", "Batch paused. Review the selected item.");
+    throw error;
+  } finally {
+    batch = undefined;
+  }
 }
 
 ui("settings-button").addEventListener("click", () => openSettings(ui("settings").hidden));
@@ -359,6 +552,8 @@ ui("settings-form").addEventListener("submit", (event) => {
     settings = { ...entered, publisher: entered.publisher || session?.userId || "" };
     await chrome.storage.local.set({ settings });
     groups = [];
+    loaded = false;
+    batchSelection.clear();
     views = new Map();
     selected = undefined;
     show("notice", "Settings saved.");
@@ -375,6 +570,8 @@ ui("connect").addEventListener("click", () => void run(async () => {
   session = authorized;
   await chrome.storage.local.set({ settings, session });
   groups = [];
+  loaded = false;
+  batchSelection.clear();
   views = new Map();
   selected = undefined;
   fillSettings();
@@ -385,6 +582,8 @@ ui("disconnect").addEventListener("click", () => void run(async () => {
   await chrome.storage.local.remove("session");
   session = undefined;
   groups = [];
+  loaded = false;
+  batchSelection.clear();
   views.clear();
   selected = undefined;
   openSettings(true);
@@ -398,39 +597,44 @@ ui("copy-manifest").addEventListener("click", () => void run(async () => {
   show("notice", "Slack manifest copied.");
 }));
 ui("load").addEventListener("click", () => void run(async () => {
-  const history = await loadQueue(api, settings);
+  const history = await loadQueue(api, settings, { includeScheduled: true });
   const cached = await chrome.storage.local.get(history.flatMap((group) => group.map(({ draft }) => completionKey(draft))));
   const unchecked = history.filter((group) => !group.some(({ draft }) => cached[completionKey(draft)]));
   groups = await activeQueue(api, settings, unchecked);
+  loaded = true;
   const active = new Set(groups);
   await chrome.storage.local.set(completionEntries(unchecked.filter((group) => !active.has(group))));
   views.clear();
+  const available = new Set(groups.map(([{ draft }]) => draft.id));
+  for (const id of batchSelection) if (!available.has(id)) batchSelection.delete(id);
   selected = undefined;
   ui("receipt").reset();
+  show("batch-status", "");
   if (!groups.length) show("notice", "Slack returned no eligible drafts.");
 }));
-ui("claim").addEventListener("click", () => void run(async () => {
+ui("batch-publish").addEventListener("click", () => void run(() => runBatch(true)));
+ui("batch-verify").addEventListener("click", () => void run(() => runBatch(false)));
+ui("batch-stop").addEventListener("click", () => {
+  batch?.abort();
+  renderBatchActions();
+  show("batch-status", "Stopping after the current check or receipt…");
+});
+ui("claim").addEventListener("click", () => void runPublishing(async () => {
   const before = current()?.group[0].message;
-  await requestXAccess();
   const { group } = await refreshSelection();
   if (group[0].message.ts !== before?.ts || group[0].message.text !== before?.text) {
     views.delete(selected);
     throw new Error("The Slack draft changed. Review the updated draft before publishing.");
   }
-  const view = await claimDraft(api, settings, group);
-  if (view.openedHere) {
-    await chrome.storage.local.set({ [claimKey(view)]: await fingerprint(view) });
-  }
-  views.set(selected, view);
+  const view = await claimLocally(group);
   if (publishable(view)) await submitInX(group, view);
 }));
 ui("check").addEventListener("click", () => void run(async () => {
   const { group } = await refreshSelection();
   views.set(selected, await recoverLocalClaim(await inspectGroup(api, settings, group)));
 }));
-ui("verify").addEventListener("click", () => void run(async () => {
+ui("verify").addEventListener("click", () => void runPublishing(async () => {
   const suppliedLink = ui("published-link").value.trim();
-  await requestXAccess();
   const { group } = await refreshSelection();
   const view = await recoverLocalClaim(await inspectGroup(api, settings, group));
   views.set(view.id, view);
@@ -440,8 +644,7 @@ ui("verify").addEventListener("click", () => void run(async () => {
     await verifyOnX(group, view, suppliedLink);
   });
 }));
-ui("publish").addEventListener("click", () => void run(async () => {
-  await requestXAccess();
+ui("publish").addEventListener("click", () => void runPublishing(async () => {
   const { group, view: before } = await refreshSelection();
   const view = await recoverLocalClaim(await inspectGroup(api, settings, group));
   views.set(selected, view);
@@ -458,8 +661,7 @@ ui("copy-draft").addEventListener("click", () => void run(async () => {
 ui("receipt").addEventListener("submit", (event) => {
   event.preventDefault();
   const link = ui("published-link").value.trim();
-  void run(async () => {
-    await requestXAccess();
+  void runPublishing(async () => {
     const { group, view: before } = await refreshSelection();
     const view = await recoverLocalClaim(await inspectGroup(api, settings, group));
     views.set(view.id, view);

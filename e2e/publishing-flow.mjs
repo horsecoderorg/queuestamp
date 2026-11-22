@@ -72,6 +72,7 @@ const messages = [original, reply, replyCopy, done, elsewhere, legacy, wrongTarg
 const reacted = [];
 const compose = [];
 const clicks = [];
+const clickTimes = new Map();
 const slackReceipts = [];
 const published = [
   { id: "1964000000000000010", text: "Legacy reply fixture", target: legacyParentId, date: new Date().toISOString() },
@@ -97,6 +98,7 @@ const server = createServer({
   if (url.pathname === "/clicked") {
     const text = url.searchParams.get("text");
     clicks.push(text);
+    clickTimes.set(text, Date.now());
     published.unshift({ id: String(1964000000000000020n + BigInt(clicks.length)), text,
       target: url.searchParams.get("target"), date: new Date().toISOString() });
     response.end("recorded");
@@ -181,7 +183,7 @@ try {
     } else if (method === "reactions.remove") {
       msg.reactions = msg.reactions.filter((reaction) => reaction.name !== params.get("name"));
     } else if (method === "chat.postMessage") {
-      slackReceipts.push({ thread_ts: msg.ts, user: publisher,
+      slackReceipts.push({ thread_ts: msg.ts, user: publisher, recordedAt: Date.now(),
         ts: `1763630010.${String(slackReceipts.length).padStart(6, "0")}`, text: params.get("text") });
     } else throw new Error(`Unexpected Slack method ${method}`);
     await route.fulfill({ json: result });
@@ -295,6 +297,62 @@ try {
   }
   console.log("Passed: one original post, one third-party reply, and a three-post thread with verified Slack receipts and no requeue after reload.");
   console.log("Passed: one claim for duplicate copies, recovery without a new click, and no receipt for a mismatched parent.");
+
+  const scheduledFor = Date.now() + 15000;
+  const batchPost = makeMessage("batch-post", "1763630000.000020", "Batch post fixture");
+  const batchReply = makeMessage("batch-reply", "1763630000.000021", "Batch reply fixture", {
+    ...replyFields, not_before: new Date(scheduledFor).toISOString(), wait_after_previous_minutes: 0.05,
+  });
+  const batchThread = makeMessage("batch-thread", "1763630000.000022", undefined, {
+    texts: ["Batch thread root fixture", "Batch thread continuation fixture"],
+  });
+  const alreadyOnX = makeMessage("match-x", "1763630000.000023", "Batch existing X fixture");
+  const unselected = makeMessage("unselected", "1763630000.000024", "Unselected draft fixture");
+  const future = makeMessage("future", "1763630000.000025", "Stop during wait fixture", {
+    not_before: new Date(Date.now() + 3600000).toISOString(),
+  });
+  messages.push(batchPost, batchReply, batchThread, alreadyOnX, unselected, future);
+  published.unshift({ id: "1964000000000000099", text: "Batch existing X fixture", target: "", date: new Date().toISOString() });
+  const select = (text) => panel.getByRole("checkbox", { name: new RegExp(text) });
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  await select("Batch existing X fixture").check();
+  const clicksBeforeVerify = clicks.length;
+  await panel.getByRole("button", { name: "Verify selected on X" }).click();
+  await panel.getByText("X check complete · 1 jobs complete").waitFor({ timeout: 20000 });
+  assert.equal(clicks.length, clicksBeforeVerify);
+  assert.match(slackReceipts.find((receipt) => receipt.thread_ts === alreadyOnX.ts).text, /1964000000000000099/);
+
+  await select("Batch reply fixture").check();
+  await select("Batch thread root fixture").check();
+  await select("Batch post fixture").check();
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await panel.getByText("Batch complete · 3 jobs complete").waitFor({ timeout: 120000 });
+  assert.deepEqual(clicks.slice(clicksBeforeVerify), ["Batch post fixture", "Batch reply fixture",
+    "Batch thread root fixture", "Batch thread continuation fixture"]);
+  const firstReceipt = slackReceipts.find((receipt) => receipt.thread_ts === batchPost.ts);
+  assert.ok(clickTimes.get("Batch reply fixture") >= Math.max(scheduledFor, firstReceipt.recordedAt + 3000));
+  assert.ok(slackReceipts.some((receipt) => receipt.thread_ts === batchReply.ts));
+  const threadReceipts = slackReceipts.filter((receipt) => receipt.thread_ts === batchThread.ts);
+  assert.equal(threadReceipts.length, 2);
+  assert.match(threadReceipts[0].text, /^Publishing Queue segment 1\/2/);
+  assert.match(threadReceipts[1].text, /^Published on X.*1964000000000000029.*1964000000000000030/s);
+  assert.equal(compose.at(-1).searchParams.get("in_reply_to"), "1964000000000000029");
+  assert.equal(await select("Batch reply fixture").count(), 0);
+  assert.equal(await select("Unselected draft fixture").isChecked(), false);
+
+  await select("Stop during wait fixture").check();
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await panel.getByText(/1 of 1 · Waiting/).waitFor();
+  await panel.getByRole("button", { name: "Stop batch" }).click();
+  await panel.getByText("Batch stopped · 0 jobs complete").waitFor();
+  assert.equal(clickTimes.has("Stop during wait fixture"), false);
+  await select("Stop during wait fixture").uncheck();
+  await select("Claimed on another device fixture").check();
+  await select("Unselected draft fixture").check();
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await panel.getByText("This draft is held by another device.", { exact: false }).waitFor();
+  assert.equal(clickTimes.has("Unselected draft fixture"), false);
+  console.log("Passed: selected-only publishing, queue order, both Slack wait fields, verified X recovery, and stopping a scheduled batch before it publishes.");
 } finally {
   await context?.close();
   server.close();
