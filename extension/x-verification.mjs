@@ -1,4 +1,4 @@
-export async function findPublication({ account, text, notBefore, targetId, page, candidate }, timeout = 6500) {
+export async function findPublication({ account, text, notBefore, targetId, page, candidate, inspectParent }, timeout = 6500) {
   // This function runs in an isolated world on an X profile or permalink page.
   const normalize = (value) => value.replace(/\r\n/g, "\n").trim();
   const expectedText = normalize(text);
@@ -32,6 +32,23 @@ export async function findPublication({ account, text, notBefore, targetId, page
     readable ||= Boolean(profile);
     const articles = profile ? [...document.querySelectorAll(articleSelector)] : [];
     const parent = lookingAtParent ? articles.find((article) => stamp(article)?.id === targetId) : null;
+    if (inspectParent && profile && lookingAtParent) {
+      if (parent) return { parentState: "present" };
+      const notices = articles.length ? [] : document.querySelectorAll(
+        '[data-testid="primaryColumn"] :is([data-testid="error-detail"],[data-testid="tweetUnavailable"],[data-testid="tweetTombstone"],[data-testid="tombstone"])',
+      );
+      for (const notice of notices) {
+        if (notice.closest(articleSelector) || !notice.checkVisibility({ checkVisibilityCSS: true })) continue;
+        const text = notice.innerText.trim();
+        if (/^this (post|tweet) (?:was|has been) deleted(?: by (?:the (?:post |tweet )?author|its author))?\.?$/i.test(text)) {
+          return { parentState: "deleted" };
+        }
+        if (/^(?:hmm\s*[.…]+\s*)?this (?:page|post|tweet) (?:doesn['’]t|does not) exist\.?(?:\s+try searching for something else\.?)?$/i.test(text)) {
+          return { parentState: "missing" };
+        }
+        if (/^this (post|tweet) is unavailable\.?$/i.test(text)) return { parentState: "unavailable" };
+      }
+    }
     const parentCell = parent?.closest('[data-testid="cellInnerDiv"]');
     const matches = new Set();
     for (const article of articles) {

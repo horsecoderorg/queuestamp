@@ -29,6 +29,10 @@ const cert = await readFile(certPath);
 const publicKey = new X509Certificate(cert).publicKey.export({ type: "spki", format: "der" });
 const certPin = createHash("sha256").update(publicKey).digest("base64");
 const targetId = "1963000000000000000";
+const deletedId = "1963000000000000040";
+const unavailableId = "1963000000000000041";
+const missingId = "1963000000000000042";
+let unavailableState = true;
 const legacyParentId = "1963000000000000002";
 const sender = "USENDER";
 const publisher = "UPUBLISHER";
@@ -111,6 +115,14 @@ const server = createServer({
       .filter((item) => !["Legacy reply fixture", "Self thread continuation fixture", "Self thread final fixture", exactText].includes(item.text))
       .map((item) => article(item)).join(""));
   }
+  if (url.pathname === `/target/status/${unavailableId}` && !unavailableState) {
+    return response.end(heading + article({ id: unavailableId, text: "Parent fixture", date: "2025-11-21T00:00:00Z" }, "target"));
+  }
+  if ([deletedId, unavailableId, missingId].some((id) => url.pathname === `/target/status/${id}`)) {
+    const notice = url.pathname.endsWith(deletedId) ? "This Post was deleted by the Post author."
+      : url.pathname.endsWith(missingId) ? "Hmm...this page doesn’t exist. Try searching for something else." : "This Post is unavailable.";
+    return response.end(`${heading}<main data-testid="primaryColumn"><div data-testid="error-detail">${notice}</div></main>`);
+  }
   const item = [legacyParent, ...published].find((item) => url.pathname === `/author/status/${item.id}`);
   if (item) {
     const ownParent = [legacyParent, ...published].find((parent) => parent.id === item.target);
@@ -134,15 +146,30 @@ const server = createServer({
   if (url.pathname !== "/intent/tweet") return response.end();
   compose.push(url);
   response.end(`<!doctype html><a data-testid="AppTabBar_Profile_Link">Profile</a>
-    <div role="dialog"><div data-testid="tweetTextarea_0" contenteditable="true" style="white-space:pre-wrap"></div>
-    <button data-testid="tweetButton"></button></div><script>
+    <div role="dialog" aria-modal="true" id="composer">
+    <div data-testid="tweetTextarea_0" contenteditable="true" style="white-space:pre-wrap"></div>
+    <div id="reply-spacing"></div><button data-testid="tweetButton"></button></div>
+    <div aria-hidden="true" id="background" hidden>
+      <div data-testid="tweetTextarea_0" contenteditable="true"></div>
+      <button data-testid="tweetButtonInline">Reply</button>
+    </div><script>
     const url = new URL(location.href);
     const text = url.searchParams.get('text');
     const target = url.searchParams.get('in_reply_to');
     document.querySelector('a').href = text.startsWith('Wrong account') ? '/other_account' : '/author';
-    document.querySelector('[contenteditable]').textContent = text + ' ';
-    document.querySelector('button').textContent = target ? 'Reply' : 'Post';
-    document.querySelector('button').onclick = () => fetch('/clicked?' + new URLSearchParams({text,target:target??''}));
+    const composer = document.querySelector('#composer');
+    const button = composer.querySelector('button');
+    composer.querySelector('[contenteditable]').textContent = text + ' ';
+    button.textContent = target ? 'Reply' : 'Post';
+    button.onclick = () => fetch('/clicked?' + new URLSearchParams({text,target:target??''}));
+    if (text === 'Reply draft fixture') {
+      composer.style.cssText = 'height:180px;overflow:auto';
+      document.querySelector('#reply-spacing').style.height = '400px';
+      const background = document.querySelector('#background');
+      background.hidden = false;
+      background.querySelector('[contenteditable]').textContent = text + ' ';
+      background.querySelector('button').onclick = () => fetch('/clicked?text=wrong-composer');
+    }
     if (text.startsWith('Changed target')) url.searchParams.set('in_reply_to', '123');
     url.pathname = '/intent/post';
     history.replaceState(null, '', url);
@@ -283,13 +310,14 @@ try {
   assert.ok(visited.slice(beforeExact).includes(`/author/status/${exactId}`));
   assert.equal(visited.slice(beforeExact).includes(`/author/status/${legacyParentId}`), false);
   await draft("Wrong published parent fixture").click();
-  await clickAndOpen("Claim and publish on X", "Wrong published parent fixture", "the reply page did not confirm the exact parent", targetId);
+  await clickAndOpen("Claim and publish on X", "Wrong published parent fixture", "Needs review was recorded in Slack", targetId);
   assert.equal(compose.length, 6);
   assert.deepEqual(reacted, [original.ts, reply.ts, selfThread.ts, wrongTarget.ts]);
   assert.deepEqual(clicks, ["Original draft fixture 🏒\nSecond line", "Reply draft fixture", "Self thread root fixture",
     "Self thread continuation fixture", "Self thread final fixture", "Wrong published parent fixture"]);
   assert.deepEqual(slackReceipts.map((entry) => entry.thread_ts), [original.ts, reply.ts, legacy.ts,
-    selfThread.ts, selfThread.ts, selfThread.ts, manual.ts]);
+    selfThread.ts, selfThread.ts, selfThread.ts, manual.ts, wrongTarget.ts]);
+  assert.match(slackReceipts.at(-1).text, /^unconfirmed reply_parent_unconfirmed/);
   await panel.reload();
   await panel.getByRole("button", { name: "Load queue" }).click();
   await draft("Wrong published parent fixture").waitFor();
@@ -297,85 +325,104 @@ try {
     assert.equal(await draft(completed).count(), 0);
   }
   console.log("Passed: one original post, one third-party reply, and a three-post thread with verified Slack receipts and no requeue after reload.");
-  console.log("Passed: one claim for duplicate copies, recovery without a new click, and no receipt for a mismatched parent.");
+  console.log("Passed: one claim for duplicate copies, recovery without a new click, and a review note for a mismatched parent.");
 
-  const scheduledFor = Date.now() + 15000;
   const batchPost = makeMessage("batch-post", "1763630000.000020", "Batch post fixture");
   const batchReply = makeMessage("batch-reply", "1763630000.000021", "Batch reply fixture", {
-    ...replyFields, not_before: new Date(scheduledFor).toISOString(), wait_after_previous_minutes: 0.05,
+    ...replyFields, wait_after_previous_minutes: 0.05,
   });
   const batchThread = makeMessage("batch-thread", "1763630000.000022", undefined, {
     texts: ["Batch thread root fixture", "Batch thread continuation fixture"],
   });
   const alreadyOnX = makeMessage("match-x", "1763630000.000023", "Batch existing X fixture");
   const unselected = makeMessage("unselected", "1763630000.000024", "Unselected draft fixture");
-  const future = makeMessage("future", "1763630000.000025", "Stop during wait fixture", {
+  const future = makeMessage("future", "1763630000.000019", "Future draft fixture", {
     not_before: new Date(Date.now() + 3600000).toISOString(),
   });
-  messages.push(batchPost, batchReply, batchThread, alreadyOnX, unselected, future);
+  const hold = makeMessage("stop-wait", "1763630000.000025", "Stop during wait fixture", { wait_after_previous_minutes: 60 });
+  messages.push(batchPost, batchReply, batchThread, alreadyOnX, unselected, future, hold);
   published.unshift({ id: "1964000000000000099", text: "Batch existing X fixture", target: "", date: new Date().toISOString() });
   const select = (text) => panel.getByRole("checkbox", { name: new RegExp(text) });
+  async function assertBatch(state, processed, total, counts, timeout = 30000) {
+    await panel.getByText(`${state} · ${processed} of ${total} processed`, { exact: true }).waitFor({ timeout });
+    for (const [outcome, count] of Object.entries(counts)) {
+      assert.equal(await panel.locator(`#batch-${outcome}`).innerText(), String(count));
+    }
+  }
   await panel.getByRole("button", { name: "Refresh queue" }).click();
   await select("Batch existing X fixture").check();
   const clicksBeforeVerify = clicks.length;
   await panel.getByRole("button", { name: "Verify selected on X" }).click();
-  await panel.getByText("X check complete · 1 jobs complete").waitFor({ timeout: 20000 });
+  await assertBatch("Batch complete", 1, 1, { success: 1 });
   assert.equal(clicks.length, clicksBeforeVerify);
   assert.match(slackReceipts.find((receipt) => receipt.thread_ts === alreadyOnX.ts).text, /1964000000000000099/);
 
   await select("Batch reply fixture").check();
   await select("Batch thread root fixture").check();
   await select("Batch post fixture").check();
+  await select("Future draft fixture").check();
   await panel.getByRole("button", { name: "Publish selected" }).click();
-  await panel.getByText("Batch complete · 3 jobs complete").waitFor({ timeout: 120000 });
-  assert.deepEqual(clicks.slice(clicksBeforeVerify), ["Batch post fixture", "Batch reply fixture",
-    "Batch thread root fixture", "Batch thread continuation fixture"]);
-  const firstReceipt = slackReceipts.find((receipt) => receipt.thread_ts === batchPost.ts);
-  assert.ok(clickTimes.get("Batch reply fixture") >= Math.max(scheduledFor, firstReceipt.recordedAt + 3000));
+  await assertBatch("Batch complete", 4, 4, { success: 3, scheduled: 1 }, 120000);
+  assert.deepEqual(clicks.slice(clicksBeforeVerify), ["Batch post fixture", "Batch thread root fixture",
+    "Batch thread continuation fixture", "Batch reply fixture"]);
+  await select("Future draft fixture").uncheck();
   assert.ok(slackReceipts.some((receipt) => receipt.thread_ts === batchReply.ts));
   const threadReceipts = slackReceipts.filter((receipt) => receipt.thread_ts === batchThread.ts);
   assert.equal(threadReceipts.length, 2);
   assert.match(threadReceipts[0].text, /^Publishing Queue segment 1\/2/);
-  assert.match(threadReceipts[1].text, /^Published on X.*1964000000000000029.*1964000000000000030/s);
-  assert.equal(compose.at(-1).searchParams.get("in_reply_to"), "1964000000000000029");
+  assert.match(threadReceipts[1].text, /^Published on X.*1964000000000000028.*1964000000000000029/s);
+  assert.ok(clickTimes.get("Batch reply fixture") >= threadReceipts[1].recordedAt + 3000);
+  assert.equal(compose.find((url) => url.searchParams.get("text") === "Batch thread continuation fixture").searchParams.get("in_reply_to"), "1964000000000000028");
   assert.equal(await select("Batch reply fixture").count(), 0);
   assert.equal(await select("Unselected draft fixture").isChecked(), false);
 
   await select("Stop during wait fixture").check();
   await panel.getByRole("button", { name: "Publish selected" }).click();
-  await panel.getByText(/1 of 1 · Waiting/).waitFor();
+  await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
+  await assertBatch("Batch running", 0, 1, { waiting: 1 });
   await panel.getByRole("button", { name: "Stop batch" }).click();
-  await panel.getByText("Batch stopped · 0 jobs complete").waitFor();
+  await assertBatch("Batch stopped", 0, 1, { success: 0, waiting: 1 });
   assert.equal(clickTimes.has("Stop during wait fixture"), false);
-  await select("Stop during wait fixture").uncheck();
-  await select("Claimed on another device fixture").check();
-  await select("Unselected draft fixture").check();
   await panel.getByRole("button", { name: "Publish selected" }).click();
-  await panel.getByText("This draft is held by another device.", { exact: false }).waitFor();
+  await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
+  await panel.reload();
+  await assertBatch("Batch interrupted", 0, 1, { success: 0, waiting: 1 });
+  const afterClaim = makeMessage("after-claim", "1763630000.000029", "Post after foreign claim fixture");
+  messages.push(afterClaim);
+  await panel.getByRole("button", { name: "Load queue" }).click();
+  await select("Claimed on another device fixture").check();
+  await select("Post after foreign claim fixture").check();
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await assertBatch("Batch complete", 2, 2, { success: 1, review: 1 });
+  assert.equal(clickTimes.has("Post after foreign claim fixture"), true);
   assert.equal(clickTimes.has("Unselected draft fixture"), false);
   console.log("Passed: selected-only publishing, queue order, both Slack wait fields, verified X recovery, and stopping a scheduled batch before it publishes.");
 
   const receiptBlocked = makeMessage("blocked-receipt", "1763630000.000026", "X found and Slack receipt blocked fixture");
-  messages.push(receiptBlocked);
+  const afterBlocked = makeMessage("after-blocked", "1763630000.000030", "Post after Slack write failure fixture");
+  messages.push(receiptBlocked, afterBlocked);
   const blockedLink = "https://x.com/author/status/1964000000000000098";
   published.unshift({ id: blockedLink.split("/").at(-1), text: "X found and Slack receipt blocked fixture", target: "", date: new Date().toISOString() });
   await panel.getByRole("button", { name: "Refresh queue" }).click();
   await select("Claimed on another device fixture").uncheck();
+  await select("Unselected draft fixture").check();
   await panel.getByRole("button", { name: "Verify selected on X" }).click();
-  await panel.getByText("X check complete · 0 jobs complete").waitFor({ timeout: 15000 });
+  await assertBatch("Batch complete", 1, 1, { success: 0, review: 1 });
   assert.match(await draft("Unselected draft fixture").innerText(), /Slack · Ready.*No match on X/s);
   const age = draft("Unselected draft fixture").locator("time");
   assert.match(await age.innerText(), /^Queued \d+[dhm] ago$/);
   assert.equal(await age.getAttribute("datetime"), new Date(Number(unselected.ts) * 1000).toISOString());
   await select("Unselected draft fixture").uncheck();
   await select("X found and Slack receipt blocked fixture").check();
+  await select("Post after Slack write failure fixture").check();
   const attemptsBeforeReceiptCheck = clicks.length;
-  await panel.getByRole("button", { name: "Verify selected on X" }).click();
-  await panel.getByRole("alert").waitFor({ timeout: 20000 });
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await assertBatch("Batch complete", 2, 2, { success: 1, review: 1, failed: 0 });
   assert.match(await draft("X found and Slack receipt blocked fixture").innerText(), /Slack · Receipt unconfirmed.*Verified on X/s);
   assert.equal(await panel.locator("#published-link").inputValue(), blockedLink);
   assert.equal(await panel.getByRole("button", { name: "Publish on X", exact: true }).isVisible(), false);
-  assert.equal(clicks.length, attemptsBeforeReceiptCheck);
+  assert.deepEqual(clicks.slice(attemptsBeforeReceiptCheck), ["Post after Slack write failure fixture"]);
+  assert.equal(await draft("Post after Slack write failure fixture").count(), 0);
   assert.equal(slackReceipts.some((receipt) => receipt.thread_ts === receiptBlocked.ts), false);
   await panel.reload();
   await panel.getByRole("button", { name: "Load queue" }).click();
@@ -385,6 +432,92 @@ try {
   assert.equal(await panel.getByRole("link", { name: "View published post" }).getAttribute("href"), blockedLink);
   assert.equal(await panel.getByRole("button", { name: "Publish on X", exact: true }).isVisible(), false);
   console.log("Passed: queue age and independent X evidence when Slack writeback is unconfirmed.");
+
+  const preflightText = "Batch reply with a possible duplicate fixture";
+  const preflight = makeMessage("preflight-parent", "1763630000.000027", preflightText, replyFields);
+  const replyTo = (id) => ({ ...replyFields, post_url: `https://x.com/target/status/${id}`, in_reply_to_post_id: id, conversation_id: id });
+  const deleted = makeMessage("deleted-parent", "1763630000.000031", "Reply to deleted parent fixture", replyTo(deletedId));
+  const unavailable = makeMessage("unavailable-parent", "1763630000.000032", "Reply to unavailable parent fixture", replyTo(unavailableId));
+  const afterReview = makeMessage("after-review", "1763630000.000033", "Post after reply holds fixture");
+  const missing = makeMessage("missing-parent", "1763630000.000034", "Reply to missing parent fixture", replyTo(missingId));
+  const bulkOther = makeMessage("bulk-other", "1763630000.000035", "Bulk cancellation companion fixture");
+  const wrongAccount = makeMessage("wrong-account", "1763630000.000028", "Wrong account fixture");
+  messages.push(preflight, deleted, unavailable, afterReview, missing, bulkOther, wrongAccount);
+  published.unshift({ id: "1964000000000000097", text: preflightText, target: "1963000000000000011", date: new Date().toISOString() });
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  const clicksBeforeReview = clicks.length;
+  for (const text of [preflightText, "Reply to deleted parent fixture", "Reply to unavailable parent fixture",
+    "Post after reply holds fixture", "Reply to missing parent fixture", "Wrong account fixture"]) {
+    await select(text).check();
+  }
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await assertBatch("Batch complete", 6, 6, { success: 1, review: 2, failed: 1, canceled: 2, waiting: 0 }, 100000);
+  const report = panel.getByRole("region", { name: "Batch report" });
+  const failedRow = report.getByRole("listitem").filter({ hasText: "Wrong account fixture" });
+  assert.match(await failedRow.innerText(), /Failed.*Switch X to @author/s);
+  assert.equal(await report.getByRole("link", { name: "View on X" }).count(), 1);
+  assert.match(await draft(preflightText).innerText(), /Slack · Needs review.*Reply parent unconfirmed on X/s);
+  const notes = () => slackReceipts.filter((entry) => entry.thread_ts === preflight.ts);
+  assert.equal(notes().length, 1);
+  assert.match(notes()[0].text, /Do not retry this draft or queue a copy/);
+  assert.match(slackReceipts.find((note) => note.thread_ts === deleted.ts).text,
+    /^Canceled in Publishing Queue[^]*Reason: X says the reply target was deleted\./);
+  assert.match(slackReceipts.find((note) => note.thread_ts === missing.ts).text,
+    /^Canceled in Publishing Queue[^]*Reason: X says the reply target no longer exists\./);
+  assert.match(slackReceipts.find((note) => note.thread_ts === unavailable.ts).text, /^unconfirmed publishing_queue_review/);
+  assert.match(slackReceipts.find((note) => note.thread_ts === afterReview.ts).text, /^Published on X/);
+  assert.deepEqual(clicks.slice(clicksBeforeReview), ["Post after reply holds fixture"]);
+  assert.equal(await panel.getByRole("link", { name: "View possible match on X" }).getAttribute("href"), "https://x.com/author/status/1964000000000000097");
+  await panel.reload();
+  await assertBatch("Batch complete", 6, 6, { success: 1, review: 2, failed: 1, canceled: 2 });
+  await panel.getByRole("button", { name: "Load queue" }).click();
+  await failedRow.getByRole("button", { name: "Open draft" }).click();
+  assert.equal(await panel.locator("#draft-text").innerText(), "Wrong account fixture");
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  await assertBatch("Batch complete", 6, 6, { success: 1, review: 2, failed: 1, canceled: 2 });
+  console.log("Passed: per-item success, review and failure remain distinct after reopening and refreshing the queue.");
+  assert.match(await draft(preflightText).innerText(), /Slack · Needs review.*Reply parent unconfirmed on X/s);
+  assert.match(await draft("Reply to unavailable parent fixture").innerText(), /Slack · Needs review/);
+  assert.equal(await draft("Reply to deleted parent fixture").count(), 0);
+  unavailableState = false;
+  await select("Reply to unavailable parent fixture").check();
+  await panel.getByRole("button", { name: "Retry selected" }).click();
+  await assertBatch("Batch complete", 1, 1, { success: 1 }, 40000);
+  assert.deepEqual(clicks.slice(clicksBeforeReview), ["Post after reply holds fixture", "Reply to unavailable parent fixture"]);
+  assert.equal(await draft("Reply to unavailable parent fixture").count(), 0);
+  await select(preflightText).check();
+  await select("Bulk cancellation companion fixture").check();
+  assert.equal(await panel.getByRole("button", { name: "Verify selected on X" }).isEnabled(), true);
+  assert.equal(notes().length, 1);
+  assert.equal(clicks.length, clicksBeforeReview + 2);
+  await draft(preflightText).click();
+  await panel.getByText("Publishing is paused for this draft and its copies.", { exact: false }).waitFor();
+  const cancel = panel.getByRole("button", { name: "Cancel draft" });
+  await cancel.click();
+  await panel.getByRole("button", { name: "Keep draft" }).click();
+  assert.equal(notes().length, 1);
+  await panel.getByRole("button", { name: "Cancel selected" }).click();
+  await panel.getByRole("button", { name: "Confirm batch cancellation" }).click();
+  await assertBatch("Batch complete", 2, 2, { success: 0, canceled: 2 });
+  assert.equal(notes().length, 2);
+  assert.match(notes()[1].text, /^Canceled in Publishing Queue/);
+  assert.equal(await draft(preflightText).count(), 0);
+  assert.equal(clicks.length, clicksBeforeReview + 2);
+  await panel.reload();
+  await panel.getByRole("button", { name: "Load queue" }).click();
+  const showCanceled = panel.getByRole("checkbox", { name: "Show canceled" });
+  await showCanceled.waitFor();
+  assert.equal(await draft(preflightText).count(), 0);
+  await showCanceled.check();
+  await draft("Reply to deleted parent fixture").click();
+  await panel.getByText("X says the reply target was deleted.", { exact: true }).waitFor();
+  assert.match(await draft(preflightText).innerText(), /Slack · Canceled/);
+  assert.equal(await select(preflightText).isDisabled(), true);
+  await draft(preflightText).click();
+  assert.equal(await cancel.isVisible(), false);
+  await showCanceled.uncheck();
+  assert.equal(await draft(preflightText).count(), 0);
+  console.log("Passed: missing parents are canceled, safe retry publishes once, and bulk cancellation persists in Slack.");
 } finally {
   await context?.close();
   server.close();

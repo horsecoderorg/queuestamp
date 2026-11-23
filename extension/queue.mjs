@@ -124,63 +124,75 @@ function publicationReceipt(comment, ts, settings, legacy) {
   return legacy?.publishedUrl ?? matchingLink(receiptLink(comment, ts, settings.publisher), settings.account)?.url;
 }
 
-export async function activeQueue(api, settings, groups) {
-  const trustedReceipts = new Set(settings.receiptSenders);
-  const active = [];
+export async function queueStates(api, settings, groups) {
+  const states = new Map();
   for (const group of groups) {
-    if (previewGroup(group, settings).state === "posted") continue;
-    let published = false;
-    for (const { draft, message } of group) {
-      if (!message.reply_count && !message.latest_reply && message.thread_ts !== draft.ts &&
-          !hasReaction(message, holding) && !hasReaction(message, saving) && !hasReaction(message, saved)) continue;
-      for await (const comment of thread(api, settings.channel, draft.ts)) {
-        if (comment.ts === draft.ts) continue;
-        if (publicationReceipt(comment, draft.ts, settings, legacyReceipt(comment, trustedReceipts, settings.account))) {
-          published = true;
-          break;
-        }
-      }
-      if (published) break;
+    const preview = previewGroup(group, settings);
+    if (preview.state === "posted") states.set(preview.id, preview);
+    else {
+      const { published, canceled, cancelReason, parentReview, reviewReason } = await readThreadEvidence(api, settings, group, true);
+      const state = published ? "posted" : canceled ? "canceled" : parentReview || reviewReason ? "review" : preview.state;
+      states.set(preview.id, { ...preview, state, cancelReason, parentReview, reviewReason });
     }
-    if (!published) active.push(group);
   }
-  return active;
+  return states;
+}
+
+export async function activeQueue(api, settings, groups) {
+  const states = await queueStates(api, settings, groups);
+  return groups.filter(([{ draft }]) => !["posted", "canceled"].includes(states.get(draft.id).state));
 }
 
 function segmentPrefix(index, total, id) {
   return `Publishing Queue segment ${index}/${total} · ${id}`;
 }
 
-export async function inspectGroup(api, settings, group) {
-  const [canonical] = group;
-  const { draft } = canonical;
-  const total = draft.texts.length;
+const parentReviewPrefix = (ts) => `unconfirmed reply_parent_unconfirmed · ${ts} · `;
+const draftReviewPrefix = (ts) => `unconfirmed publishing_queue_review · ${ts} · `;
+const cancelHeader = (ts) => `Canceled in Publishing Queue · ${ts}`;
+
+async function readThreadEvidence(api, settings, group, skipUnthreaded = false) {
+  const total = group[0].draft.texts.length;
   const segments = new Map();
+  const parentReviews = new Map();
+  const reviewReasons = new Map();
   let conflict = false;
   let review = false;
   let published = null;
-  const activity = [];
-  let canonicalMessage;
+  let canceled = false;
+  let cancelReason;
   const trustedReceipts = new Set(settings.receiptSenders);
 
   for (const source of group) {
-    const { message } = await api("reactions.get", { channel: settings.channel, timestamp: source.draft.ts, full: true }, true);
-    if (!message || message.ts !== source.draft.ts) throw new Error("Slack did not return the expected source message.");
-    const current = asDraft(message, settings);
-    if (!current || signature(current) !== signature(draft) || current.id !== source.draft.id ||
-        approvalKey(current) !== approvalKey(source.draft)) conflict = true;
-    if (source === canonical) canonicalMessage = message;
-    if (hasReaction(message, holding) || hasReaction(message, saving) || hasReaction(message, saved)) {
-      activity.push({ source, message });
-    }
-
+    const { message } = source;
+    if (skipUnthreaded && !message.reply_count && !message.latest_reply && message.thread_ts !== source.draft.ts &&
+        !hasReaction(message, holding) && !hasReaction(message, saving) && !hasReaction(message, saved)) continue;
     for await (const comment of thread(api, settings.channel, source.draft.ts)) {
       if (comment.ts === source.draft.ts) continue;
+      const [header, body, reason] = slackText(comment.text ?? "").split("\n");
+      if (comment.user === settings.publisher && header === cancelHeader(source.draft.ts)) {
+        canceled = true;
+        if (reason?.startsWith("Reason: ")) cancelReason = reason.slice("Reason: ".length);
+        continue;
+      }
+      const draftPrefix = draftReviewPrefix(source.draft.ts);
+      if (comment.user === settings.publisher && header.startsWith(draftPrefix)) {
+        const position = Number(header.slice(draftPrefix.length));
+        if (Number.isInteger(position) && position >= 1 && position <= total && body) reviewReasons.set(position, body);
+        continue;
+      }
+      const reviewPrefix = parentReviewPrefix(source.draft.ts);
+      if (comment.user === settings.publisher && header.startsWith(reviewPrefix)) {
+        const position = Number(header.slice(reviewPrefix.length));
+        if (Number.isInteger(position) && position >= 1 && position <= total) {
+          parentReviews.set(position, { candidate: matchingLink(body, settings.account)?.url ?? null });
+          continue;
+        }
+      }
       const old = legacyReceipt(comment, trustedReceipts, settings.account);
       published = publicationReceipt(comment, source.draft.ts, settings, old) ?? published;
       if (old?.review) review = true;
       if (comment.user !== settings.publisher) continue;
-      const [header, body] = slackText(comment.text ?? "").split("\n");
       for (let index = 1; index < total; index += 1) {
         if (header !== segmentPrefix(index, total, source.draft.id)) continue;
         const link = matchingLink(body, settings.account);
@@ -192,6 +204,29 @@ export async function inspectGroup(api, settings, group) {
   const urls = [];
   for (let index = 1; segments.has(index); index += 1) urls.push(segments.get(index));
   if (urls.length !== segments.size) conflict = true;
+  return { conflict, review, published, canceled, cancelReason, urls,
+    parentReview: parentReviews.get(urls.length + 1), reviewReason: reviewReasons.get(urls.length + 1) };
+}
+
+export async function inspectGroup(api, settings, group) {
+  const [canonical] = group;
+  const { draft } = canonical;
+  const total = draft.texts.length;
+  let sourceConflict = false;
+  const activity = [];
+  let canonicalMessage;
+  for (const source of group) {
+    const { message } = await api("reactions.get", { channel: settings.channel, timestamp: source.draft.ts, full: true }, true);
+    if (!message || message.ts !== source.draft.ts) throw new Error("Slack did not return the expected source message.");
+    const current = asDraft(message, settings);
+    if (!current || signature(current) !== signature(draft) || current.id !== source.draft.id ||
+        approvalKey(current) !== approvalKey(source.draft)) sourceConflict = true;
+    if (source === canonical) canonicalMessage = message;
+    if (hasReaction(message, holding) || hasReaction(message, saving) || hasReaction(message, saved)) {
+      activity.push({ source, message });
+    }
+  }
+  const { conflict, review, published, canceled, cancelReason, urls, parentReview, reviewReason } = await readThreadEvidence(api, settings, group);
   // An older extension may have claimed a copy under a different queue ID before grouping existed.
   const [existing] = activity;
   const resumable = activity.length === 1 && existing.source.draft.id !== draft.id &&
@@ -201,16 +236,19 @@ export async function inspectGroup(api, settings, group) {
   const otherActivity = activity.filter(({ source }) => source !== workflow);
   const duplicateClaim = otherActivity.some(({ source }) => source.draft.id !== draft.id);
   const claimed = owns(currentMessage, holding, settings.publisher);
+  const claimElsewhere = activity.some(({ source, message }) => hasReaction(message, holding) &&
+    (source !== workflow || !owns(message, holding, settings.publisher)));
   const pending = activity.some(({ message }) => hasReaction(message, saving));
-  const needsReview = duplicateClaim || ((review || otherActivity.length) && !owns(currentMessage, verified, settings.publisher));
-  const state = published ? "posted" : conflict ? "conflict"
+  const needsReview = parentReview || reviewReason || duplicateClaim || ((review || otherActivity.length) && !owns(currentMessage, verified, settings.publisher));
+  const state = published ? "posted" : canceled ? "canceled" : (sourceConflict || conflict) ? "conflict"
     : (hasReaction(currentMessage, saved) || (hasReaction(currentMessage, holding) && !claimed)) ? "review"
     : needsReview ? "review" : claimed ? "claimed"
     : urls.length ? "review" : draft.expiresAt !== null && draft.expiresAt < Date.now() ? "expired"
     : draft.waitMs === null ? "invalidTiming" : draft.availableAt > Date.now() ? "scheduled" : "ready";
 
   return {
-    id: draft.id, sourceId: workflow.draft.id, ts: workflow.draft.ts, state, pending, claimed, duplicateClaim, signature: signature(draft),
+    id: draft.id, sourceId: workflow.draft.id, ts: workflow.draft.ts, state, pending, claimed, claimElsewhere, duplicateClaim,
+    cancelReason, parentReview, reviewReason, signature: signature(draft),
     step: urls.length, total, urls, publishedUrl: published, text: draft.texts[urls.length],
     target: urls.length ? xLink(urls.at(-1)) : draft.target,
   };
@@ -239,26 +277,127 @@ export function xDestination(view) {
   return url.href;
 }
 
+function sameSegment(left, right) {
+  return left.ts === right.ts && left.step === right.step && left.signature === right.signature &&
+    left.target?.id === right.target?.id;
+}
+
+async function writeThreadReceipt(api, settings, checked, action) {
+  await react(api, settings, checked, saving);
+  let responseAttempted = false;
+  let updated;
+  try {
+    updated = await action(async (text) => {
+      responseAttempted = true;
+      await api("chat.postMessage", { channel: settings.channel, thread_ts: checked.ts, text, unfurl_links: false, unfurl_media: false });
+    });
+  } catch (error) {
+    if (!responseAttempted || definitiveErrors.has(error.code)) {
+      await react(api, settings, checked, saving, "remove").catch(() => {});
+      throw error;
+    }
+    throw new Error("Slack did not confirm the receipt. Check the source thread before retrying. The 📝 reaction keeps the draft on hold.");
+  }
+  const pending = !(await react(api, settings, checked, saving, "remove").then(() => true, () => false));
+  return { ...updated, pending };
+}
+
+export async function cancelDraft(api, settings, group, before, rememberClaim, cancelReason) {
+  const checked = await inspectGroup(api, settings, group);
+  if (checked.state === "canceled") return checked;
+  if (!sameSegment(checked, before) || checked.state === "posted" || checked.pending || checked.state === "conflict") {
+    throw new Error("Check the latest Slack state before canceling this draft.");
+  }
+  if (checked.claimElsewhere || (checked.claimed && !before.openedHere && !checked.parentReview && !checked.reviewReason)) {
+    throw new Error("Cancel this draft from the device that holds its Slack claim.");
+  }
+  if (!checked.claimed) {
+    await react(api, settings, checked, holding);
+    await rememberClaim(checked);
+  }
+  return writeThreadReceipt(api, settings, checked, async (post) => {
+    const latest = await inspectGroup(api, settings, group);
+    if (latest.state === "canceled") return latest;
+    if (!sameSegment(latest, checked) || latest.state === "posted" || latest.state === "conflict" || latest.claimElsewhere) {
+      throw new Error("The Slack draft changed before cancellation. Check the thread and try again.");
+    }
+    await post([
+      cancelHeader(latest.ts),
+      `Canceled queue item ${latest.sourceId} and its copies. Stop publishing this draft and its remaining segments.`,
+      ...(cancelReason ? [`Reason: ${cancelReason}`, `<${latest.target.url}|Reply target on X>`] : []),
+      "Any posts already on X remain published.",
+    ].join("\n"));
+    return { ...latest, state: "canceled", cancelReason };
+  });
+}
+
+export async function saveParentReview(api, settings, group, before, address, rememberClaim) {
+  const candidate = matchingLink(address, settings.account);
+  if (!candidate || !before.target || candidate.id === before.target.id) throw new Error("The X review evidence is invalid.");
+  return saveReview(api, settings, group, before, { candidate, rememberClaim });
+}
+
+export async function saveDraftReview(api, settings, group, before, reason, rememberClaim) {
+  return saveReview(api, settings, group, before, { reason, rememberClaim });
+}
+
+async function saveReview(api, settings, group, before, { candidate, reason, rememberClaim }) {
+  const alreadyHeld = (view) => view.state === "posted" || view.state === "canceled" ||
+    (sameSegment(view, before) && (view.parentReview || (reason && view.reviewReason)));
+  let checked = await inspectGroup(api, settings, group);
+  if (alreadyHeld(checked)) return checked;
+  if (!sameSegment(checked, before) || checked.pending || !["ready", "claimed", "review"].includes(checked.state) ||
+      (checked.claimed && !before.openedHere)) {
+    throw new Error("Check the Slack claim before recording this X review.");
+  }
+  if (checked.state === "ready") {
+    checked = await claimDraft(api, settings, group);
+    if (checked.openedHere && rememberClaim) await rememberClaim(checked);
+  }
+  if (alreadyHeld(checked)) return checked;
+  if (!sameSegment(checked, before) || checked.pending || !["claimed", "review"].includes(checked.state) ||
+      (checked.claimed && !checked.openedHere && !before.openedHere)) {
+    throw new Error("The Slack claim changed before the X review could be recorded.");
+  }
+
+  return writeThreadReceipt(api, settings, checked, async (post) => {
+    const latest = await inspectGroup(api, settings, group);
+    if (alreadyHeld(latest)) return latest;
+    if (!sameSegment(latest, checked) || !["claimed", "review"].includes(latest.state)) {
+      throw new Error("The Slack draft changed before the X review could be recorded.");
+    }
+    const hold = `Hold queue item ${latest.sourceId}. Do not retry this draft or queue a copy.`;
+    await post((candidate ? [
+      `${parentReviewPrefix(latest.ts)}${latest.step + 1}`,
+      `<${candidate.url}|Matching text on X>`,
+      `Needs review. X showed matching text, but the exact reply parent could not be verified. Expected parent: <${latest.target.url}|X post>.`,
+      `${hold} Verify the existing X post or prepare a corrected draft for review.`,
+    ] : [
+      `${draftReviewPrefix(latest.ts)}${latest.step + 1}`,
+      reason,
+      hold,
+    ]).join("\n"));
+    return candidate ? { ...latest, state: "review", parentReview: { candidate: candidate.url } }
+      : { ...latest, state: "review", reviewReason: reason };
+  });
+}
+
 export async function saveLink(api, settings, group, before, address) {
   const supplied = matchingLink(address, settings.account);
   if (!supplied) throw new Error(`Paste a published X link from @${settings.account}.`);
   const checked = await inspectGroup(api, settings, group);
   if (checked.state === "posted") return checked;
   if (checked.pending) throw new Error("A Slack receipt may already be pending. Check the thread before clearing the 📝 reaction.");
-  if (checked.ts !== before.ts || checked.step !== before.step || checked.signature !== before.signature) {
+  if (!sameSegment(checked, before)) {
     throw new Error("This draft changed. Check it again before saving a link.");
   }
   if (!["claimed", "review"].includes(checked.state)) throw new Error("Claim the draft before saving a published link.");
-  await react(api, settings, checked, saving);
-
-  let responseAttempted = false;
-  try {
+  return writeThreadReceipt(api, settings, checked, async (post) => {
     const latest = await inspectGroup(api, settings, group);
     if (latest.state === "posted" || latest.urls.includes(supplied.url)) {
-      await react(api, settings, checked, saving, "remove");
       return latest;
     }
-    if (latest.ts !== checked.ts || latest.step !== checked.step || latest.signature !== checked.signature ||
+    if (!sameSegment(latest, checked) ||
         !["claimed", "review"].includes(latest.state)) {
       throw new Error("This draft changed on another device. Check it again.");
     }
@@ -268,26 +407,19 @@ export async function saveLink(api, settings, group, before, address) {
     const text = final
       ? [receiptText(latest.ts, urls[0]), ...urls.slice(1).map((url) => `<${url}|${url}>`)].join("\n")
       : `${segmentPrefix(urls.length, latest.total, latest.sourceId)}\n<${supplied.url}|${supplied.url}>`;
-    responseAttempted = true;
-    await api("chat.postMessage", { channel: settings.channel, thread_ts: latest.ts, text, unfurl_links: false, unfurl_media: false });
+    await post(text);
     if (final) await react(api, settings, latest, saved).catch(() => {});
-    const pending = !(await react(api, settings, latest, saving, "remove").then(() => true, () => false));
     return {
-      ...latest, state: final ? "posted" : latest.state, pending, urls, step: urls.length,
+      ...latest, state: final ? "posted" : latest.state, parentReview: undefined, reviewReason: undefined, urls, step: urls.length,
       publishedUrl: final ? urls[0] : null,
       text: group[0].draft.texts[urls.length], target: supplied, openedHere: before.openedHere,
     };
-  } catch (error) {
-    if (!responseAttempted || definitiveErrors.has(error.code)) {
-      await react(api, settings, checked, saving, "remove").catch(() => {});
-      throw error;
-    }
-    throw new Error("Slack did not confirm the receipt. Check the source thread before retrying. The 📝 reaction keeps the draft on hold.");
-  }
+  });
 }
 
 export async function releaseAfterVerification(api, settings, group) {
   const checked = await inspectGroup(api, settings, group);
+  if (checked.parentReview || checked.reviewReason) throw new Error("Resolve the reply-parent review or other X review before returning this draft.");
   if (checked.duplicateClaim) throw new Error("Resolve the duplicate claims in Slack before returning this draft.");
   if (checked.pending || checked.step || !["claimed", "review"].includes(checked.state)) {
     throw new Error("This draft has a pending receipt or evidence of publication. Check the Slack thread.");
@@ -295,7 +427,7 @@ export async function releaseAfterVerification(api, settings, group) {
   await react(api, settings, checked, saving);
   try {
     const latest = await inspectGroup(api, settings, group);
-    if (latest.ts !== checked.ts || latest.duplicateClaim || latest.step || !["claimed", "review"].includes(latest.state)) {
+    if (latest.ts !== checked.ts || latest.parentReview || latest.reviewReason || latest.duplicateClaim || latest.step || !["claimed", "review"].includes(latest.state)) {
       throw new Error("This draft changed. Refresh it before clearing a claim.");
     }
     if (latest.state === "review") {

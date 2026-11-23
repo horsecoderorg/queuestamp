@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { earliestBatchTime, waitUntil } from "../extension/batch.mjs";
-import { activeQueue, claimDraft, inspectGroup, loadQueue, previewGroup, releaseAfterVerification, saveLink, xDestination } from "../extension/queue.mjs";
+import { activeQueue, cancelDraft, claimDraft, inspectGroup, loadQueue, previewGroup, queueStates, releaseAfterVerification, saveLink, saveParentReview, xDestination } from "../extension/queue.mjs";
 
 const settings = {
   channel: "CQUEUE0001", account: "author", publisher: "UPUBLISHER",
@@ -208,6 +208,99 @@ test("a thread held for review completes only after all segment receipts", async
   const complete = await saveLink(api, settings, group, two, "https://x.com/author/status/1964000000000000002");
   assert.equal(complete.state, "posted");
   assert.match(sent[2].text, /^Published on X/);
+});
+
+test("a reply-parent review holds all copies and records one actionable note", async () => {
+  const reply = { kind: "reply", post_url: target, target_author: "target",
+    in_reply_to_post_id: "1963000000000000000", conversation_id: "1963000000000000000" };
+  const { api, sent } = harness([command(first, "review-original", reply), command(copy, "review-copy", reply)]);
+  const [group] = await loadQueue(api, settings);
+  const before = await inspectGroup(api, settings, group);
+  assert.equal(before.state, "ready");
+  await Promise.allSettled([saveParentReview(api, settings, group, before, link1), saveParentReview(api, settings, group, before, link1)]);
+  const hold = await saveParentReview(api, settings, group, before, link1);
+  assert.equal(hold.state, "review");
+  assert.equal(hold.parentReview.candidate, link1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].thread_ts, first);
+  assert.match(sent[0].text, /^unconfirmed reply_parent_unconfirmed.*\n.*\nNeeds review\./);
+  assert.match(sent[0].text, /Hold queue item review-original\. Do not retry this draft or queue a copy\./);
+  const listed = (await queueStates(api, settings, await loadQueue(api, settings))).get(hold.id);
+  assert.equal(listed.state, "review");
+  assert.equal(listed.parentReview.candidate, link1);
+  assert.equal((await claimDraft(api, settings, group)).openedHere, undefined);
+  await assert.rejects(releaseAfterVerification(api, settings, group), /Resolve the reply-parent review/);
+  assert.equal((await saveLink(api, settings, group, hold, link2)).state, "posted");
+});
+
+test("cancels the canonical draft and its copies once, and excludes them from later claims", async () => {
+  const { api, sent } = harness([command(first, "cancel-original"), command(copy, "cancel-copy")]);
+  const [group] = await loadQueue(api, settings);
+  const before = await inspectGroup(api, settings, group);
+  const claimed = [];
+  const remember = async (view) => claimed.push(view.ts);
+  const attempts = await Promise.allSettled([
+    cancelDraft(api, settings, group, before, remember),
+    cancelDraft(api, settings, group, before, remember),
+  ]);
+  assert.equal(attempts.filter((attempt) => attempt.status === "fulfilled").length, 1);
+  assert.equal((await cancelDraft(api, settings, group, before, remember)).state, "canceled");
+  assert.deepEqual(claimed, [first]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].thread_ts, first);
+  assert.match(sent[0].text, /^Canceled in Publishing Queue · 1760000000\.000001/);
+  const reloaded = await loadQueue(api, settings);
+  assert.equal(reloaded[0].length, 2);
+  assert.equal((await queueStates(api, settings, reloaded)).get(before.id).state, "canceled");
+  assert.deepEqual(await activeQueue(api, settings, reloaded), []);
+  assert.equal((await claimDraft(api, settings, reloaded[0])).state, "canceled");
+});
+
+test("only the active claim owner can cancel a partial thread, preserving saved links", async () => {
+  const { api, sent } = harness([command(first, "cancel-partial", { texts: ["One", "Two"] })]);
+  const [group] = await loadQueue(api, settings);
+  const root = await claimDraft(api, settings, group);
+  await saveLink(api, settings, group, root, link1);
+  const before = await inspectGroup(api, settings, group);
+  const remember = () => assert.fail("The Slack claim already exists");
+  await assert.rejects(cancelDraft(api, settings, group, before, remember), /device that holds/);
+  const canceled = await cancelDraft(api, settings, group, { ...before, openedHere: true }, remember);
+  assert.equal(canceled.state, "canceled");
+  assert.deepEqual(canceled.urls, [link1]);
+  assert.equal(sent.length, 2);
+  assert.match(sent[0].text, /^Publishing Queue segment 1\/2/);
+  assert.match(sent[1].text, /remaining segments/);
+});
+
+test("recovery finds a committed review note after Slack loses its response", async () => {
+  const { api: slack, sent } = harness([command(first, "pending-review", { kind: "reply", post_url: target,
+    target_author: "target", in_reply_to_post_id: "1963000000000000000", conversation_id: "1963000000000000000" })]);
+  const api = async (method, params) => {
+    const result = await slack(method, params);
+    if (method === "chat.postMessage") throw Object.assign(new Error("Lost response"), { code: "transport" });
+    return result;
+  };
+  const [group] = await loadQueue(api, settings);
+  const before = await claimDraft(api, settings, group);
+  await assert.rejects(saveParentReview(api, settings, group, before, link1), /Slack did not confirm/);
+  const reviewed = await saveParentReview(api, settings, group, before, link1);
+  assert.equal(reviewed.state, "review");
+  assert.equal(reviewed.pending, true);
+  assert.equal(sent.length, 1);
+});
+
+test("a review note on one thread segment clears after that segment receives a verified link", async () => {
+  const { api } = harness([command(first, "segment-review", { texts: ["One", "Two", "Three"] })]);
+  const [group] = await loadQueue(api, settings);
+  const root = await claimDraft(api, settings, group);
+  const afterRoot = await saveLink(api, settings, group, root, link1);
+  const onHold = await saveParentReview(api, settings, group, afterRoot, link2);
+  assert.equal(onHold.state, "review");
+  await saveLink(api, settings, group, onHold, link2);
+  const next = await inspectGroup(api, { ...settings, receiptSenders: [settings.publisher] }, group);
+  assert.equal(next.step, 2);
+  assert.equal(next.state, "claimed");
+  assert.equal(next.parentReview, undefined);
 });
 
 test("keeps an uncertain receipt locked and checks the reply target", async () => {

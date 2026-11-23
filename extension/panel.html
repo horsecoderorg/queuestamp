@@ -41,23 +41,45 @@
         </div>
       </details>
     </section>
+    <section id="batch-report" class="card batch-report" aria-labelledby="batch-report-title" hidden>
+      <div class="section-head batch-report-head">
+        <div><h2 id="batch-report-title">Batch report</h2><p id="batch-report-time" class="small"></p></div>
+        <button id="batch-stop" class="secondary" type="button" hidden>Stop batch</button>
+      </div>
+      <p id="batch-status" class="batch-status" role="status"></p>
+      <progress id="batch-progress" aria-label="Drafts processed"></progress>
+      <dl class="batch-metrics">
+        <div data-outcome="success"><dt id="batch-success-label">Succeeded</dt><dd id="batch-success">0</dd></div>
+        <div data-outcome="review"><dt>Needs review</dt><dd id="batch-review">0</dd></div>
+        <div data-outcome="failed"><dt>Failed</dt><dd id="batch-failed">0</dd></div>
+        <div data-outcome="canceled"><dt>Canceled</dt><dd id="batch-canceled">0</dd></div>
+        <div data-outcome="scheduled"><dt>Scheduled</dt><dd id="batch-scheduled">0</dd></div>
+        <div data-outcome="waiting"><dt id="batch-waiting-label">Not processed</dt><dd id="batch-waiting">0</dd></div>
+      </dl>
+      <p id="batch-current" class="batch-current" hidden></p>
+      <details id="batch-results">
+        <summary>Item results</summary>
+        <ol id="batch-result-list" aria-label="Batch item results"></ol>
+      </details>
+    </section>
     <section class="card queue-card" aria-labelledby="queue-title">
       <div class="section-head"><h2 id="queue-title">Slack queue</h2><button id="load" type="button" class="secondary">Load queue</button></div>
       <div id="batch-actions" class="batch-toolbar" hidden>
         <p id="batch-count" class="small">0 selected</p>
         <div class="actions">
           <button id="batch-publish" type="button">Publish selected</button>
+          <button id="batch-retry" class="secondary" type="button">Retry selected</button>
+          <button id="batch-cancel" class="secondary" type="button">Cancel selected</button>
           <button id="batch-verify" class="secondary" type="button">Verify selected on X</button>
-          <button id="batch-stop" class="secondary" type="button" hidden>Stop batch</button>
         </div>
         <p class="small">Keep this workspace open while a batch runs.</p>
       </div>
-      <p id="batch-status" class="batch-status" role="status" hidden></p>
+      <label id="canceled-filter" class="queue-filter" hidden><input id="show-canceled" class="batch-choice" type="checkbox"> Show canceled</label>
       <p id="empty" class="small">Connect Slack to get started.</p>
       <ul id="drafts"></ul>
     </section>
     <section id="review" class="card review" aria-labelledby="review-title" hidden>
-      <div class="section-head"><h2 id="review-title">Review draft</h2><span id="draft-state" class="tag"></span></div>
+      <div class="section-head"><h2 id="review-title" tabindex="-1">Review draft</h2><span id="draft-state" class="tag"></span></div>
       <div class="review-meta"><time id="draft-age"></time><span id="draft-x-state" hidden></span></div>
       <a id="target" class="target" href="#" target="_blank" rel="noreferrer" hidden></a>
       <p id="draft-text" class="draft"></p>
@@ -67,6 +89,7 @@
         <button type="button" id="check" class="secondary" hidden>Check Slack thread</button>
         <button type="button" id="verify" hidden>Verify on X and save</button>
         <button type="button" id="publish" hidden>Publish on X</button>
+        <button type="button" id="cancel-draft" class="secondary" hidden>Cancel draft</button>
       </div>
       <form id="receipt" hidden>
         <label>Published X link<input id="published-link" type="url" required placeholder="https://x.com/handle/status/…"></label>
@@ -82,5 +105,21 @@
       </details>
     </section>
   </main>
+  <dialog id="cancel-confirm" aria-labelledby="cancel-title">
+    <h2 id="cancel-title">Cancel draft?</h2>
+    <p class="small">Cancel this draft and any remaining segments in Slack. Existing posts on X stay published.</p>
+    <form method="dialog" class="actions">
+      <button type="submit" value="keep" class="secondary" autofocus>Keep draft</button>
+      <button type="submit" value="cancel">Confirm cancellation</button>
+    </form>
+  </dialog>
+  <dialog id="batch-cancel-confirm" aria-labelledby="batch-cancel-title">
+    <h2 id="batch-cancel-title">Cancel selected drafts?</h2>
+    <p id="batch-cancel-detail" class="small"></p>
+    <form method="dialog" class="actions">
+      <button type="submit" value="keep" class="secondary" autofocus>Keep drafts</button>
+      <button type="submit" value="cancel">Confirm batch cancellation</button>
+    </form>
+  </dialog>
 </body>
 </html>

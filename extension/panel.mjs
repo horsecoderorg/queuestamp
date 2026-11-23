@@ -1,9 +1,10 @@
 import { channelPattern, clientIdPattern, handlePattern, xLink } from "./publishing-queue.mjs";
 import { authorizeSlack, callbackUrl, slack, slackManifest } from "./slack.mjs";
-import { activeQueue, claimDraft, inspectGroup, loadQueue, previewGroup, releaseAfterVerification, saveLink, xDestination } from "./queue.mjs";
+import { cancelDraft, claimDraft, inspectGroup, loadQueue, previewGroup, queueStates, releaseAfterVerification, saveDraftReview, saveLink, saveParentReview, xDestination } from "./queue.mjs";
 import { clickComposer } from "./x-composer.mjs";
 import { findPublication } from "./x-verification.mjs";
 import { earliestBatchTime, waitUntil } from "./batch.mjs";
+import { interruptBatchReport, renderBatchReport } from "./batch-report.mjs";
 import { queueAge, xEvidenceLabel } from "./queue-display.mjs";
 
 const ui = (id) => document.getElementById(id);
@@ -11,7 +12,7 @@ const defaults = { clientId: "", channel: "", senders: [], receiptSenders: [], p
 const memberPattern = /^[UBWA][A-Z0-9]+$/;
 const labels = {
   unchecked: "Unchecked", ready: "Ready", claimed: "Claimed", review: "Needs review",
-  posted: "Receipt recorded", expired: "Expired", conflict: "Conflicting drafts",
+  posted: "Receipt recorded", canceled: "Canceled", expired: "Expired", conflict: "Conflicting drafts",
   scheduled: "Scheduled", invalidTiming: "Invalid wait time",
 };
 let settings = { ...defaults };
@@ -21,8 +22,10 @@ let selected;
 let views = new Map();
 let busy = false;
 let loaded = false;
+let showCanceled = false;
 const batchSelection = new Set();
 let batch;
+let batchReport;
 
 function show(id, value) {
   const element = ui(id);
@@ -108,6 +111,25 @@ function pacingKey() {
   return `last-publication:${session.teamId}:${settings.channel}:${settings.account.toLowerCase()}`;
 }
 
+function batchReportKey() {
+  return usable() ? `${pacingKey()}:${settings.publisher}:report` : null;
+}
+
+async function reloadBatchReport() {
+  const key = batchReportKey();
+  batchReport = key ? (await chrome.storage.local.get(key))[key] : undefined;
+  if (batchReport && ["running", "stopping"].includes(batchReport.state)) {
+    const { held } = await navigator.locks.query();
+    if (!held.some(({ name }) => name === `${pacingKey()}:batch`)) batchReport = interruptBatchReport(batchReport);
+  }
+  ui("batch-results").open = Boolean(batchReport?.items.some(({ status }) => status === "review" || status === "failed"));
+}
+
+async function saveBatchReport() {
+  const key = batchReportKey();
+  if (key) await chrome.storage.local.set({ [key]: batchReport }).catch(() => {});
+}
+
 async function withWorkspaceLock(action) {
   return navigator.locks.request(`${pacingKey()}:batch`, { ifAvailable: true }, async (lock) => {
     if (!lock) throw new Error("Another panel is already publishing or checking this queue.");
@@ -133,7 +155,7 @@ function sameSubmission(attempt, digest) {
 }
 
 async function recoverLocalClaim(view) {
-  if (view.state !== "claimed") return view;
+  if (view.state !== "claimed" && !(view.state === "review" && (view.claimed || view.parentReview || view.reviewReason))) return view;
   const claim = claimKey(view);
   const submission = submissionKey(view);
   const stored = await chrome.storage.local.get([claim, submission]);
@@ -151,9 +173,13 @@ function publishable(view) {
   return view.state === "claimed" && view.openedHere && !view.pending && !view.attempted && !view.matchedX;
 }
 
+async function rememberClaim(view) {
+  await chrome.storage.local.set({ [claimKey(view)]: await fingerprint(view) });
+}
+
 async function claimLocally(group) {
   const view = await claimDraft(api, settings, group);
-  if (view.openedHere) await chrome.storage.local.set({ [claimKey(view)]: await fingerprint(view) });
+  if (view.openedHere) await rememberClaim(view);
   views.set(view.id, view);
   return view;
 }
@@ -199,7 +225,7 @@ async function recordLink(group, view, link) {
   return updated;
 }
 
-async function findXLink(view, { suppliedLink = "", probe = false } = {}) {
+async function findXLink(view, { suppliedLink = "", probe = false, checkParent = false } = {}) {
   const targetId = view.target?.id ?? "";
   const account = settings.account;
   const posts = `https://x.com/${account}`;
@@ -221,11 +247,11 @@ async function findXLink(view, { suppliedLink = "", probe = false } = {}) {
     else await chrome.tabs.update(tab.id, { url: page });
     openedPage = page;
   };
-  const lookup = async (candidate) => {
+  const lookup = async (candidate, inspectParent = false) => {
     await waitForXTab(tab.id, new URL(openedPage).pathname);
     const [execution] = await chrome.scripting.executeScript({
       target: { tabId: tab.id }, func: findPublication, injectImmediately: true,
-      args: [{ ...options, page: openedPage, candidate }, probe ? 2500 : ownThread || exact ? 11000 : 6500],
+      args: [{ ...options, page: openedPage, candidate, inspectParent }, probe ? 2500 : ownThread || exact ? 11000 : 6500],
     });
     if (execution?.result?.accountMismatch) throw new Error(`Switch X to @${account} before continuing.`);
     return execution?.result;
@@ -233,7 +259,7 @@ async function findXLink(view, { suppliedLink = "", probe = false } = {}) {
 
   show("notice", "Looking for the published draft on X…");
   let link;
-  let parentUnconfirmed = false;
+  let reviewCandidate;
   let readable = false;
   let ambiguous = false;
   try {
@@ -254,26 +280,77 @@ async function findXLink(view, { suppliedLink = "", probe = false } = {}) {
       await navigate(result.url);
       link = (await lookup(result.url))?.url;
       if (link) break;
-      parentUnconfirmed = true;
+      reviewCandidate = result.url;
+    }
+    if (checkParent && probe && readable && !link && view.target) {
+      if (openedPage !== view.target.url) await navigate(view.target.url);
+      const { parentState } = await lookup(undefined, true) ?? {};
+      const reason = missingParentReason(parentState);
+      if (reason) {
+        throw Object.assign(new Error(reason), { parentDeleted: true });
+      }
+      if (parentState === "unavailable" && !reviewCandidate && !ambiguous) {
+        throw Object.assign(new Error("X says the reply target is unavailable. Check the target before publishing."), { itemReview: true });
+      }
     }
   } finally {
     await chrome.tabs.remove(tab.id).catch(() => {});
     show("notice", "");
   }
   if (!link) {
-    if (ambiguous) throw new Error("X showed multiple matches. Verify the exact published link before continuing.");
+    if (ambiguous) throw Object.assign(new Error("X showed multiple matches. Verify the exact published link."), { itemReview: true });
     if (exact) throw new Error("X did not verify this link against the draft and its reply target.");
-    if (parentUnconfirmed) throw new Error("X showed matching text, but the reply page did not confirm the exact parent. Try verifying the published link directly.");
+    if (reviewCandidate) {
+      throw Object.assign(new Error("X showed matching text, but the reply page did not confirm the exact parent."), { reviewCandidate });
+    }
     if (probe && readable) return null;
     if (readable) views.set(view.id, { ...view, xChecked: true });
-    throw new Error("X did not show one matching publication. Paste the published link to verify that exact post.");
+    throw Object.assign(new Error("X did not show one matching publication. Paste the published link to verify that exact post."), { itemReview: readable });
   }
   return link;
 }
 
+function missingParentReason(state) {
+  if (state === "deleted") return "X says the reply target was deleted.";
+  if (state === "missing") return "X says the reply target no longer exists.";
+}
+
+async function missingReviewParent(view) {
+  const page = view.target.url;
+  const tab = await chrome.tabs.create({ url: page, active: view.target.handle.toLowerCase() === settings.account.toLowerCase() });
+  try {
+    await waitForXTab(tab.id, new URL(page).pathname);
+    const [result] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id }, func: findPublication, injectImmediately: true,
+      args: [{ account: settings.account, text: view.text, page, targetId: view.target.id, inspectParent: true }, 2500],
+    });
+    return missingParentReason(result?.result?.parentState);
+  } finally {
+    await chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
+async function checkXPublication(group, view, options) {
+  try {
+    return { link: await findXLink(view, options) };
+  } catch (error) {
+    if (!error.reviewCandidate) throw error;
+    let updated;
+    try {
+      updated = await saveParentReview(api, settings, group, view, error.reviewCandidate, rememberClaim);
+    } catch (slackError) {
+      throw new Error(`${error.message} Slack did not confirm a review note. ${slackError.message}`);
+    }
+    views.set(view.id, updated);
+    if (updated.state === "posted") return { completed: updated };
+    if (updated.state === "canceled") throw new Error("This draft was canceled in Slack.");
+    throw Object.assign(new Error(`${error.message} Needs review was recorded in Slack.`), { reviewRecorded: true });
+  }
+}
+
 async function verifyOnX(group, view, suppliedLink = "") {
-  const link = await findXLink(view, { suppliedLink });
-  return recordLink(group, view, link);
+  const { link, completed } = await checkXPublication(group, view, { suppliedLink });
+  return completed ?? recordLink(group, view, link);
 }
 
 async function submitInX(group, view, signal) {
@@ -310,15 +387,17 @@ async function submitInX(group, view, signal) {
     if (execution?.result?.error) {
       await chrome.storage.local.remove(key);
       views.set(view.id, view);
-      throw new Error(execution.result.error);
+      throw Object.assign(new Error(execution.result.error), { itemReview: execution.result.itemReview });
     }
     return verifyOnX(group, attempt);
   });
 }
 
 function slackState(view) {
+  if (view.state === "canceled") return labels.canceled;
   if (view.pending) return "Receipt pending";
   if (view.receiptUnconfirmed) return "Receipt unconfirmed";
+  if (view.batchIssue) return "Needs review";
   return labels[view.state];
 }
 
@@ -339,7 +418,7 @@ function queueUi() {
   for (const group of groups) {
     const item = first(group);
     const view = views.get(item.id) ?? item;
-    if (view.state === "posted") continue;
+    if (view.state === "posted" || (view.state === "canceled" && !showCanceled)) continue;
     const node = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
@@ -382,7 +461,7 @@ function queueUi() {
     selectedForBatch.className = "batch-choice";
     selectedForBatch.setAttribute("aria-label", `Select ${kind.toLowerCase()} ${item.text}`);
     selectedForBatch.checked = batchSelection.has(item.id);
-    selectedForBatch.disabled = busy;
+    selectedForBatch.disabled = busy || view.state === "canceled";
     selectedForBatch.addEventListener("change", () => {
       if (selectedForBatch.checked) batchSelection.add(item.id);
       else batchSelection.delete(item.id);
@@ -409,8 +488,7 @@ function reviewUi() {
   const canClaim = ["unchecked", "ready"].includes(view.state) && !view.pending;
   const canPublish = publishable(view);
   const canSave = Boolean(view.signature) && ["claimed", "review"].includes(view.state) && !view.pending;
-  const showReview = view.state === "review" || view.pending || view.attempted ||
-    (view.state === "claimed" && !view.openedHere) || view.state === "conflict";
+  const canceled = view.state === "canceled";
   ui("draft-state").textContent = `Slack · ${slackState(view)}`;
   show("draft-x-state", xEvidenceLabel(view));
   setQueueTime(ui("draft-age"), item.group[0].draft.ts);
@@ -420,36 +498,56 @@ function reviewUi() {
   ui("draft-text").textContent = view.text ?? item.group[0].draft.texts[0];
   const target = ui("target");
   const publishedUrl = view.publishedUrl || view.matchedX;
-  target.hidden = !view.target && !publishedUrl;
-  target.href = publishedUrl || view.target?.url || "#";
-  target.textContent = publishedUrl ? "View published post" : view.target ? `Open target post by @${view.target.handle}` : "";
+  const candidate = view.parentReview?.candidate;
+  target.hidden = !view.target && !publishedUrl && !candidate;
+  target.href = publishedUrl || candidate || view.target?.url || "#";
+  target.textContent = publishedUrl ? "View published post" : candidate ? "View possible match on X"
+    : view.target ? `Open target post by @${view.target.handle}` : "";
   ui("claim").hidden = !canClaim;
-  ui("check").hidden = canClaim || view.state === "posted";
-  ui("verify").hidden = view.state !== "claimed" || view.pending || (view.signature && !view.attempted);
+  ui("check").hidden = canClaim || view.state === "posted" || canceled;
+  ui("verify").hidden = canceled || view.pending || (!view.parentReview && !view.reviewReason &&
+    (view.state !== "claimed" || (view.signature && !view.attempted)));
+  ui("cancel-draft").hidden = !usable() || view.pending || ["posted", "canceled", "conflict"].includes(view.state);
   ui("publish").hidden = !canPublish;
   ui("copy-draft").hidden = !canPublish;
   const destination = canPublish ? xDestination(view) : null;
   ui("open-x").hidden = busy || !destination;
   ui("open-x").href = destination || "#";
   ui("receipt").hidden = !canSave;
-  ui("release").hidden = !canSave || Boolean(view.step) || view.duplicateClaim || Boolean(view.matchedX);
+  ui("release").hidden = !canSave || Boolean(view.step) || view.duplicateClaim || Boolean(view.matchedX || view.parentReview || view.reviewReason);
   ui("more-actions").hidden = !canPublish && ui("release").hidden;
   let hint = "";
-  if (view.pending) hint = "A Slack receipt may be pending. Check its thread before clearing the 📝 reaction.";
+  if (canceled) hint = view.cancelReason || "Cancellation is recorded in the original Slack thread.";
+  else if (view.pending) hint = "A Slack receipt may be pending. Check its thread before clearing the 📝 reaction.";
+  else if (view.batchIssue) hint = view.batchIssue;
+  else if (view.parentReview) hint = "Publishing is paused for this draft and its copies. Verify the exact reply on X or cancel the draft.";
+  else if (view.reviewReason) hint = view.reviewReason;
   else if (view.duplicateClaim) hint = "Multiple Slack copies have publishing activity. Check X and save the published link, or resolve the claims in Slack.";
   else if (view.attempted) hint = "Verify on X and save checks for a matching publication. You can also paste the published link.";
   else if (view.state === "conflict") hint = "This queue ID has inconsistent source messages. Resolve the drafts in Slack before publishing.";
   else if (view.state === "review") hint = "Check X for an earlier attempt. Save the published link, or return the draft after verifying it was never published.";
   else if (view.state === "claimed" && !view.openedHere) hint = "This draft is claimed. Continue on the device that started it, or check X before returning it.";
-  show("draft-hint", showReview ? hint : "");
+  show("draft-hint", hint);
 }
 
 function render() {
   ui("connection").textContent = usable() ? `Connected to ${session.teamName}` : "Connect Slack to load your queue.";
   ui("disconnect").hidden = !session;
   ui("load").textContent = loaded ? "Refresh queue" : "Load queue";
+  ui("canceled-filter").hidden = !groups.some(([{ draft }]) => views.get(draft.id)?.state === "canceled");
+  ui("show-canceled").checked = showCanceled;
+  ui("show-canceled").disabled = busy;
   queueUi();
   reviewUi();
+  renderBatchReport(batchReport, (id) => {
+    selected = id;
+    ui("receipt").reset();
+    ui("published-link").value = views.get(id)?.matchedX ?? "";
+    render();
+    ui("review-title").focus({ preventScroll: true });
+    ui("review-title").scrollIntoView({ block: "nearest" });
+  }, ({ id, status }) => ["review", "failed", "scheduled", "waiting"].includes(status) &&
+    groups.some(([{ draft }]) => draft.id === id));
   const count = ui("drafts").children.length;
   ui("empty").hidden = Boolean(count);
   ui("empty").textContent = !usable() ? "Connect Slack to get started."
@@ -459,63 +557,107 @@ function render() {
   renderBatchActions();
 }
 
+function batchEntries(mode) {
+  return groups.map(first).filter((item) => {
+    if (!batchSelection.has(item.id)) return false;
+    const view = views.get(item.id) ?? item;
+    if (["posted", "canceled"].includes(view.state)) return false;
+    if (mode === "verify" || mode === "cancel") return true;
+    if (item.waitMs === null || ["expired", "invalidTiming", "conflict"].includes(view.state)) return false;
+    return mode === "retry" || !(view.state === "review" || view.batchIssue) || Boolean(view.target);
+  });
+}
+
 function renderBatchActions() {
   ui("batch-actions").hidden = !usable() || !loaded;
   ui("batch-count").textContent = `${batchSelection.size} selected`;
-  ui("batch-publish").disabled = busy || !batchSelection.size;
-  ui("batch-verify").disabled = busy || !batchSelection.size;
+  for (const mode of ["publish", "retry", "cancel", "verify"]) {
+    ui(`batch-${mode}`).disabled = busy || !batchEntries(mode).length;
+  }
   ui("batch-stop").hidden = !batch;
   ui("batch-stop").disabled = !batch || batch.signal.aborted;
 }
 
-async function refreshSelection() {
+async function refreshSelection({ allowMissing = false } = {}) {
   if (!selected) throw new Error("Select a draft.");
   const latest = await loadQueue(api, settings, { includeScheduled: true });
   const group = latest.find(([{ draft }]) => draft.id === selected);
   if (!group) {
     groups = groups.filter(([{ draft }]) => draft.id !== selected);
+    batchSelection.delete(selected);
+    if (allowMissing) return null;
     throw new Error("This draft no longer appears in the Slack queue.");
   }
   groups = groups.map((entry) => entry[0].draft.id === selected ? group : entry);
   return current();
 }
 
-async function processBatchItem(entry, publish, signal) {
+async function processBatchItem(entry, mode, signal) {
   selected = entry.id;
-  let { group } = await refreshSelection();
-  if (first(group).approval !== entry.approval) throw new Error("The selected Slack draft changed. Review it before continuing.");
+  const item = await refreshSelection({ allowMissing: true });
+  if (!item) return "review";
+  let { group } = item;
+  if (first(group).approval !== entry.approval) {
+    views.delete(entry.id);
+    return "review";
+  }
   let view = await recoverLocalClaim(await inspectGroup(api, settings, group));
   views.set(view.id, view);
-  if (view.state === "posted") return true;
-  if (view.pending || view.state === "conflict") throw new Error("Resolve this item’s Slack state before continuing.");
+  if (["posted", "canceled"].includes(view.state)) return view.state;
+  if (signal.aborted) return;
+  if (mode === "cancel") return cancelBatchItem(group, view);
+  const publish = mode !== "verify";
+  if (view.pending || view.state === "conflict") return "review";
 
   while (view.state !== "posted" && !signal.aborted) {
-    if (publish && !view.attempted && !["ready", "claimed"].includes(view.state)) {
-      throw new Error(`${labels[view.state]}. Check this draft before continuing the batch.`);
+    const step = view.step;
+    const held = view.state === "review" || (mode === "publish" && item.view.batchIssue);
+    if (publish && held && mode !== "retry") {
+      const reason = view.target && !view.matchedX && await missingReviewParent(view);
+      if (reason && !signal.aborted) return cancelBatchItem(group, view, reason);
+      views.set(view.id, { ...view, batchIssue: item.view.batchIssue });
+      return "review";
+    }
+    if (publish && !["ready", "claimed", "review"].includes(view.state)) {
+      return "review";
     }
     if (publish && view.state === "claimed" && !view.openedHere) {
-      throw new Error("This draft is held by another device. Check X and Slack before continuing.");
+      return "review";
     }
 
-    const link = await findXLink(view, { suppliedLink: view.matchedX || "", probe: !view.attempted });
-    if (signal.aborted) return false;
+    let result;
+    try {
+      result = await checkXPublication(group, view, { suppliedLink: view.matchedX || "", probe: !view.attempted, checkParent: publish });
+    } catch (error) {
+      if (!publish || signal.aborted) {
+        if (signal.aborted) return;
+        throw error;
+      }
+      if (error.parentDeleted) {
+        return cancelBatchItem(group, view, error.message);
+      }
+      return deferBatchReview(group, view, error);
+    }
+    const { link, completed } = result;
+    if (completed) return "posted";
+    if (signal.aborted) return;
     if (link) {
       if (view.state === "ready") {
         view = await claimLocally(group);
         if (view.state === "posted") break;
         if (!view.openedHere) {
           views.set(view.id, { ...view, matchedX: link });
-          throw new Error("This draft was claimed elsewhere while checking X.");
+          return "review";
         }
       }
       if (!["claimed", "review"].includes(view.state) || (view.state === "claimed" && !view.openedHere)) {
         views.set(view.id, { ...view, matchedX: link });
-        return false;
+        return "review";
       }
       view = await recordLink(group, view, link);
     } else if (!publish) {
       views.set(view.id, { ...view, xChecked: true });
-      return false;
+      return;
     } else {
       if (view.state === "ready") {
         view = await claimLocally(group);
@@ -526,58 +668,168 @@ async function processBatchItem(entry, publish, signal) {
           view = latest;
           break;
         }
-        if (latest.ts !== view.ts || latest.step !== view.step) throw new Error("The Slack claim or receipt changed. Check the draft before continuing.");
+        if (latest.ts !== view.ts || latest.step !== view.step) {
+          views.set(view.id, latest);
+          return "review";
+        }
         view = latest;
       }
-      if (signal.aborted) return false;
-      if (entry.expiresAt !== null && entry.expiresAt < Date.now()) throw new Error("This reply expired before it could be published.");
-      if (!publishable(view)) throw new Error("The Slack claim changed. Check the draft before continuing.");
-      view = await submitInX(group, view, signal);
+      if (signal.aborted) return;
+      if (view.state === "canceled") return "canceled";
+      if (entry.expiresAt !== null && entry.expiresAt < Date.now()) {
+        return deferBatchReview(group, view, Object.assign(new Error("This reply expired before it could be published."), { itemReview: true }));
+      }
+      const reviewedWithoutSubmission = mode === "retry" && view.state === "review" && view.openedHere &&
+        !view.pending && !view.attempted && !view.claimElsewhere && !view.duplicateClaim && (view.reviewReason || view.parentReview);
+      if (!publishable(view) && !reviewedWithoutSubmission) return "review";
+      try {
+        view = await submitInX(group, view, signal);
+      } catch (error) {
+        return deferBatchReview(group, view, error);
+      }
     }
-    if (view.pending || view.state === "review") throw new Error("Check the Slack receipt before continuing.");
+    if (view.pending || (view.state === "review" && view.step === step)) return view.state === "posted" ? "posted" : "review";
     if (!publish || signal.aborted || view.state === "posted") break;
-    ({ group } = await refreshSelection());
-    if (first(group).approval !== entry.approval) throw new Error("The thread changed in Slack. Review the remaining draft.");
+    const nextItem = await refreshSelection({ allowMissing: true });
+    if (!nextItem) return "review";
+    ({ group } = nextItem);
+    if (first(group).approval !== entry.approval) return "review";
     const next = await recoverLocalClaim(await inspectGroup(api, settings, group));
-    if (next.state !== "posted" && next.step !== view.step) throw new Error("The thread receipt changed. Check Slack before continuing.");
+    if (next.state === "canceled") return "canceled";
+    if (next.state !== "posted" && next.step !== view.step) {
+      views.set(view.id, next);
+      return "review";
+    }
     view = next;
   }
   views.set(view.id, view);
-  return view.state === "posted";
+  if (view.state === "posted") return "posted";
 }
 
-async function runBatch(publish) {
-  const entries = groups.map(first).filter((item) => batchSelection.has(item.id));
+async function deferBatchReview(group, view, error) {
+  if (error.reviewRecorded) return "review";
+  if (!error.itemReview) throw error;
+  const held = await saveDraftReview(api, settings, group, view, error.message, rememberClaim);
+  views.set(view.id, held);
+  return held.state;
+}
+
+async function cancelBatchItem(group, view, reason) {
+  const canceled = await cancelDraft(api, settings, group, view, rememberClaim, reason);
+  views.set(view.id, canceled);
+  return canceled.state;
+}
+
+function summarizeBatchItem(entry, outcome, error, stopped) {
+  const view = views.get(entry.id);
+  if (outcome === "posted" || view?.state === "posted") {
+    return { status: "success", detail: "Publication recorded in Slack.", url: view?.publishedUrl };
+  }
+  if (outcome === "canceled" || view?.state === "canceled") {
+    return { status: "canceled", detail: view?.cancelReason ?? "Cancellation recorded in Slack." };
+  }
+  if (error && !(view?.matchedX || view?.attempted || view?.pending || error.reviewRecorded)) {
+    return { status: "failed", detail: error.message };
+  }
+  if (stopped && !outcome && !error && !view?.attempted) return { status: "waiting" };
+  const detail = error?.message ?? view?.reviewReason ?? view?.batchIssue ??
+    (view?.parentReview ? "X showed matching text. The exact reply parent still needs verification."
+      : view?.pending ? "A Slack receipt is pending."
+      : view?.xChecked ? "No matching publication was visible on X."
+      : view?.state === "claimed" && !view.openedHere ? "This draft has an active claim on another device."
+      : "Check the draft’s Slack and X status.");
+  return { status: "review", detail: view?.matchedX ? `Verified on X. ${detail}` : detail };
+}
+
+async function runBatch(mode) {
+  const entries = batchEntries(mode);
   if (!entries.length) return;
-  await requestXAccess();
+  if (mode !== "cancel") await requestXAccess();
+  const publishes = mode === "publish" || mode === "retry";
   const controller = new AbortController();
   batch = controller;
   renderBatchActions();
+  let report;
   try {
     await withWorkspaceLock(async () => {
-      let finished = 0;
-      for (const [index, entry] of entries.entries()) {
-        if (controller.signal.aborted) break;
-        const prefix = `${index + 1} of ${entries.length}`;
-        if (publish) {
+      const items = entries.map((entry) => {
+        const title = entry.text.trim().split("\n", 1)[0];
+        return { id: entry.id, title: title.length > 110 ? `${title.slice(0, 107)}…` : title, status: "waiting" };
+      });
+      const results = new Map(items.map((item) => [item.id, item]));
+      report = { mode, state: "running", startedAt: Date.now(), activity: "", items };
+      batchReport = report;
+      ui("batch-results").open = false;
+      render();
+      ui("batch-report").scrollIntoView({ block: "start" });
+      await saveBatchReport();
+      while (entries.length && !controller.signal.aborted) {
+        let index = 0;
+        if (publishes) {
           const previous = (await chrome.storage.local.get(pacingKey()))[pacingKey()];
-          const readyAt = earliestBatchTime(entry, previous);
-          if (!await waitUntil(readyAt, controller.signal, (seconds) => {
-            show("batch-status", `${prefix} · Waiting ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
-          })) break;
+          const needsReview = ({ id }) => mode === "publish" && (views.get(id)?.state === "review" || views.get(id)?.batchIssue);
+          const now = Date.now();
+          const readyTimes = entries.map((entry) => needsReview(entry) ? 0
+            : entry.availableAt > now ? Infinity : earliestBatchTime(entry, previous));
+          index = entries.findIndex((entry, position) => !needsReview(entry) && readyTimes[position] <= now);
+          if (index < 0) index = readyTimes.findIndex((time) => time <= now);
+          if (index < 0) {
+            const nextTime = Math.min(...readyTimes);
+            if (nextTime === Infinity) {
+              for (const entry of entries) {
+                Object.assign(results.get(entry.id), {
+                  status: "scheduled", detail: `Available ${new Date(entry.availableAt).toLocaleString()}.`,
+                });
+              }
+              break;
+            }
+            const wakeAt = Math.min(nextTime, ...entries.filter(({ availableAt }) => availableAt > now).map(({ availableAt }) => availableAt));
+            if (!await waitUntil(wakeAt, controller.signal, (seconds) => {
+              show("batch-current", `Waiting ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} for the next scheduled draft.`);
+            })) break;
+            continue;
+          }
         }
-        show("batch-status", `${prefix} · ${publish ? "Checking and publishing" : "Checking X"}`);
-        if (await processBatchItem(entry, publish, controller.signal)) {
-          finished += 1;
+        const [entry] = entries.splice(index, 1);
+        const result = results.get(entry.id);
+        result.status = "working";
+        report.activity = `${publishes ? "Checking and publishing" : mode === "cancel" ? "Canceling in Slack" : "Checking X"} · ${result.title}`;
+        render();
+        await saveBatchReport();
+        let outcome;
+        let failure;
+        try {
+          outcome = await processBatchItem(entry, mode, controller.signal);
+        } catch (error) {
+          failure = error;
+          const view = views.get(entry.id) ?? entry;
+          views.set(entry.id, { ...view, batchIssue: error.message });
+        }
+        Object.assign(result, summarizeBatchItem(entry, outcome, failure, controller.signal.aborted));
+        if (result.status === "success" || result.status === "canceled") {
           batchSelection.delete(entry.id);
         }
+        report.activity = "";
         render();
+        await saveBatchReport();
       }
-      show("batch-status", controller.signal.aborted ? `Batch stopped · ${finished} jobs complete`
-        : `${publish ? "Batch complete" : "X check complete"} · ${finished} jobs complete`);
+      const attention = items.filter(({ status }) => status === "review" || status === "failed");
+      if (attention.length) {
+        selected = attention[0].id;
+        ui("published-link").value = views.get(selected)?.matchedX ?? "";
+        ui("batch-results").open = true;
+      }
+      else if (!showCanceled && views.get(selected)?.state === "canceled") selected = undefined;
+      report.state = controller.signal.aborted ? "stopped" : "complete";
+      report.finishedAt = Date.now();
+      report.activity = "";
+      await saveBatchReport();
     });
   } catch (error) {
-    show("batch-status", "Batch paused. Review the selected item.");
+    if (report) {
+      batchReport = { ...interruptBatchReport(report), state: "failed", finishedAt: Date.now(), activity: error.message };
+      await saveBatchReport();
+    }
     throw error;
   } finally {
     batch = undefined;
@@ -596,6 +848,7 @@ ui("settings-form").addEventListener("submit", (event) => {
     batchSelection.clear();
     views = new Map();
     selected = undefined;
+    await reloadBatchReport();
     show("notice", "Settings saved.");
     if (usable()) openSettings(false);
   });
@@ -614,6 +867,7 @@ ui("connect").addEventListener("click", () => void run(async () => {
   batchSelection.clear();
   views = new Map();
   selected = undefined;
+  await reloadBatchReport();
   fillSettings();
   openSettings(false);
   show("notice", "Slack connected.");
@@ -626,6 +880,7 @@ ui("disconnect").addEventListener("click", () => void run(async () => {
   batchSelection.clear();
   views.clear();
   selected = undefined;
+  batchReport = undefined;
   openSettings(true);
 }));
 ui("copy-redirect").addEventListener("click", () => void run(async () => {
@@ -640,24 +895,43 @@ ui("load").addEventListener("click", () => void run(async () => {
   const history = await loadQueue(api, settings, { includeScheduled: true });
   const cached = await chrome.storage.local.get(history.flatMap((group) => group.map(({ draft }) => completionKey(draft))));
   const unchecked = history.filter((group) => !group.some(({ draft }) => cached[completionKey(draft)]));
-  groups = await activeQueue(api, settings, unchecked);
+  views = await queueStates(api, settings, unchecked);
+  const posted = unchecked.filter(([{ draft }]) => views.get(draft.id).state === "posted");
+  groups = unchecked.filter(([{ draft }]) => views.get(draft.id).state !== "posted");
   loaded = true;
-  const active = new Set(groups);
-  await chrome.storage.local.set(completionEntries(unchecked.filter((group) => !active.has(group))));
-  views.clear();
-  const available = new Set(groups.map(([{ draft }]) => draft.id));
-  for (const id of batchSelection) if (!available.has(id)) batchSelection.delete(id);
+  await chrome.storage.local.set(completionEntries(posted));
+  for (const id of batchSelection) {
+    if (!views.has(id) || ["canceled", "posted"].includes(views.get(id).state)) batchSelection.delete(id);
+  }
   selected = undefined;
   ui("receipt").reset();
-  show("batch-status", "");
+  await reloadBatchReport();
   if (!groups.length) show("notice", "Slack returned no eligible drafts.");
 }));
-ui("batch-publish").addEventListener("click", () => void run(() => runBatch(true)));
-ui("batch-verify").addEventListener("click", () => void run(() => runBatch(false)));
+ui("show-canceled").addEventListener("change", (event) => {
+  showCanceled = event.target.checked;
+  if (!showCanceled && current()?.view.state === "canceled") selected = undefined;
+  render();
+});
+for (const mode of ["publish", "retry", "verify"]) {
+  ui(`batch-${mode}`).addEventListener("click", () => void run(() => runBatch(mode)));
+}
+ui("batch-cancel").addEventListener("click", () => {
+  const dialog = ui("batch-cancel-confirm");
+  dialog.returnValue = "";
+  show("batch-cancel-detail", `Cancel ${batchEntries("cancel").length} selected drafts in Slack? Existing posts on X stay published.`);
+  dialog.showModal();
+});
+ui("batch-cancel-confirm").addEventListener("close", (event) => {
+  if (event.target.returnValue === "cancel") void run(() => runBatch("cancel"));
+});
 ui("batch-stop").addEventListener("click", () => {
+  if (!batch || !batchReport) return;
   batch?.abort();
-  renderBatchActions();
-  show("batch-status", "Stopping after the current check or receipt…");
+  batchReport.state = "stopping";
+  batchReport.activity = "Finishing the current check or Slack receipt.";
+  render();
+  void saveBatchReport();
 });
 ui("claim").addEventListener("click", () => void runPublishing(async () => {
   const before = current()?.group[0].message;
@@ -673,12 +947,38 @@ ui("check").addEventListener("click", () => void run(async () => {
   const { group } = await refreshSelection();
   views.set(selected, await recoverLocalClaim(await inspectGroup(api, settings, group)));
 }));
+ui("cancel-draft").addEventListener("click", () => {
+  const dialog = ui("cancel-confirm");
+  dialog.returnValue = "";
+  dialog.showModal();
+});
+ui("cancel-confirm").addEventListener("close", (event) => {
+  if (event.target.returnValue !== "cancel") return;
+  const before = current();
+  if (!before) return;
+  void run(() => withWorkspaceLock(async () => {
+    const { group } = await refreshSelection();
+    if (first(group).approval !== first(before.group).approval || first(group).ts !== first(before.group).ts) {
+      throw new Error("The Slack draft changed. Review the updated draft before canceling.");
+    }
+    const view = await recoverLocalClaim(await inspectGroup(api, settings, group));
+    views.set(view.id, view);
+    if (before.view.signature && (before.view.ts !== view.ts || before.view.step !== view.step || before.view.signature !== view.signature)) {
+      throw new Error("The Slack state changed. Check the thread before canceling.");
+    }
+    const canceled = await cancelDraft(api, settings, group, view, rememberClaim);
+    views.set(view.id, canceled);
+    batchSelection.delete(view.id);
+    if (!showCanceled) selected = undefined;
+    show("notice", "Draft canceled in its original Slack thread.");
+  }));
+});
 ui("verify").addEventListener("click", () => void runPublishing(async () => {
   const suppliedLink = ui("published-link").value.trim();
   const { group } = await refreshSelection();
   const view = await recoverLocalClaim(await inspectGroup(api, settings, group));
   views.set(view.id, view);
-  if (!view.openedHere || !view.attempted || view.pending) return;
+  if (view.pending || (!view.parentReview && !view.reviewReason && (!view.openedHere || !view.attempted))) return;
   await navigator.locks.request(submissionKey(view), { ifAvailable: true }, async (lock) => {
     if (!lock) throw new Error("This X submission is already being checked in another panel.");
     await verifyOnX(group, view, suppliedLink || view.matchedX || "");
@@ -738,9 +1038,16 @@ const stored = await chrome.storage.local.get(["settings", "session"]);
 const initial = await import("./profile.local.mjs").then((module) => module.profile, () => ({}));
 settings = { ...defaults, ...initial, ...stored.settings };
 session = stored.session;
+await reloadBatchReport();
 fillSettings();
 openSettings(!usable());
 render();
+chrome.storage.onChanged.addListener((changes, area) => {
+  const key = batchReportKey();
+  if (area !== "local" || !key || !changes[key] || batch) return;
+  batchReport = changes[key].newValue;
+  render();
+});
 setInterval(() => {
   const now = Date.now();
   for (const time of document.querySelectorAll("time.queue-age")) time.textContent = queueAge(time.dataset.queuedAt, now);

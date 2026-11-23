@@ -7,6 +7,7 @@ export function queueAge(timestamp, now = Date.now()) {
 }
 
 export function xEvidenceLabel(view) {
+  if (view.parentReview) return "Reply parent unconfirmed on X";
   if (view.matchedX) return "Verified on X";
   if (view.xChecked) return "No match on X";
   if (view.attempted) return "Needs X verification";
