@@ -254,6 +254,14 @@ test("cancels the canonical draft and its copies once, and excludes them from la
   assert.equal((await queueStates(api, settings, reloaded)).get(before.id).state, "canceled");
   assert.deepEqual(await activeQueue(api, settings, reloaded), []);
   assert.equal((await claimDraft(api, settings, reloaded[0])).state, "canceled");
+  const canceled = await inspectGroup(api, settings, reloaded[0]);
+  await assert.rejects(saveLink(api, settings, reloaded[0], canceled, link1), /latest Slack state/);
+  const reconciled = await saveLink(api, settings, reloaded[0], canceled, link1, { reconcileCanceled: true });
+  assert.equal(reconciled.state, "posted");
+  assert.equal((await saveLink(api, settings, reloaded[0], canceled, link1, { reconcileCanceled: true })).state, "posted");
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].thread_ts, first);
+  assert.deepEqual(await activeQueue(api, settings, await loadQueue(api, settings)), []);
 });
 
 test("only the active claim owner can cancel a partial thread, preserving saved links", async () => {

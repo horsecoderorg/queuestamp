@@ -382,7 +382,7 @@ async function saveReview(api, settings, group, before, { candidate, reason, rem
   });
 }
 
-export async function saveLink(api, settings, group, before, address) {
+export async function saveLink(api, settings, group, before, address, { reconcileCanceled = false } = {}) {
   const supplied = matchingLink(address, settings.account);
   if (!supplied) throw new Error(`Paste a published X link from @${settings.account}.`);
   const checked = await inspectGroup(api, settings, group);
@@ -391,14 +391,15 @@ export async function saveLink(api, settings, group, before, address) {
   if (!sameSegment(checked, before)) {
     throw new Error("This draft changed. Check it again before saving a link.");
   }
-  if (!["claimed", "review"].includes(checked.state)) throw new Error("Claim the draft before saving a published link.");
+  const writable = reconcileCanceled && before.state === "canceled" ? ["canceled"] : ["claimed", "review"];
+  if (!writable.includes(checked.state)) throw new Error("Check the latest Slack state before saving a published link.");
   return writeThreadReceipt(api, settings, checked, async (post) => {
     const latest = await inspectGroup(api, settings, group);
     if (latest.state === "posted" || latest.urls.includes(supplied.url)) {
       return latest;
     }
     if (!sameSegment(latest, checked) ||
-        !["claimed", "review"].includes(latest.state)) {
+        !writable.includes(latest.state)) {
       throw new Error("This draft changed on another device. Check it again.");
     }
     if (latest.target?.id === supplied.id) throw new Error("Paste the new post’s link, not the reply target.");

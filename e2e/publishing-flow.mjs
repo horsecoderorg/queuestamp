@@ -131,7 +131,7 @@ const server = createServer({
     const parent = item.target ? article(ownParent ?? otherParent, ownParent ? "author" : "target") : "";
     const children = published.filter((reply) => reply.target === item.id && reply.id !== exactId).map((reply) => article(reply)).join("");
     const conversation = `<section aria-label="Timeline: Conversation">${parent}${article(item)}${children}</section>`;
-    if (item === legacyParent || ownParent || item.text.startsWith("Self thread")) {
+    if (item === legacyParent || ownParent || item.text.startsWith("Self thread") || item.text === "Reply draft fixture") {
       return response.end(`${heading}<template>${conversation}</template><img src="/still-loading.png"><script>
         const render = () => {
           const template = document.querySelector('template');
@@ -515,9 +515,26 @@ try {
   assert.equal(await select(preflightText).isDisabled(), true);
   await draft(preflightText).click();
   assert.equal(await cancel.isVisible(), false);
-  await showCanceled.uncheck();
+  const candidate = published.find((item) => item.id === "1964000000000000097");
+  candidate.target = targetId;
+  const beforeRecheck = clicks.length;
+  await panel.getByRole("button", { name: "Recheck canceled draft on X" }).click();
+  await panel.getByText("Publication recorded in the original Slack thread.").waitFor({ timeout: 30000 });
+  assert.equal(clicks.length, beforeRecheck);
+  assert.equal(notes().length, 3);
+  assert.match(notes()[2].text, /^Published on X[^]*1964000000000000097/);
   assert.equal(await draft(preflightText).count(), 0);
-  console.log("Passed: missing parents are canceled, safe retry publishes once, and bulk cancellation persists in Slack.");
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  assert.equal(await draft(preflightText).count(), 0);
+  const savedBulkId = "1964000000000000096";
+  published.unshift({ id: savedBulkId, text: "Bulk cancellation companion fixture", target: "", date: new Date().toISOString() });
+  await draft("Bulk cancellation companion fixture").click();
+  await panel.locator("#published-link").fill(`https://x.com/author/status/${savedBulkId}`);
+  await panel.getByRole("button", { name: "Save X link to Slack" }).click();
+  await panel.getByText("Publication recorded in the original Slack thread.").waitFor({ timeout: 30000 });
+  assert.equal(clicks.length, beforeRecheck);
+  assert.match(slackReceipts.filter((note) => note.thread_ts === bulkOther.ts).at(-1).text, new RegExp(`Published on X[^]*${savedBulkId}`));
+  console.log("Passed: missing parents are canceled, safe retry publishes once, and canceled drafts can recover existing receipts without another X click.");
 } finally {
   await context?.close();
   server.close();

@@ -203,7 +203,7 @@ async function waitForXTab(tabId, expectedPath) {
   throw new Error("The X tab did not finish loading. Make sure you are signed in to X.");
 }
 
-async function recordLink(group, view, link) {
+async function recordLink(group, view, link, options) {
   views.set(view.id, { ...view, matchedX: link, receiptUnconfirmed: true });
   ui("published-link").value = link;
   if (view.openedHere) {
@@ -211,7 +211,7 @@ async function recordLink(group, view, link) {
       [submissionKey(view)]: { digest: await fingerprint(view), startedAt: view.startedAt ?? null, matchedX: link },
     });
   }
-  const updated = await saveLink(api, settings, group, view, link);
+  const updated = await saveLink(api, settings, group, view, link, options);
   views.set(view.id, updated);
   ui("receipt").reset();
   if (updated.state === "posted") {
@@ -220,29 +220,32 @@ async function recordLink(group, view, link) {
     await chrome.storage.local.remove(claimKey(updated));
     show("notice", "Publication recorded in the original Slack thread.");
   } else if (updated.step === view.step) show("notice", "Slack already has this segment’s receipt.");
+  else if (updated.state === "canceled") show("notice", "Segment recorded in Slack. The remaining thread stays canceled.");
   else if (updated.state === "review" || updated.pending) show("notice", "Segment saved. Check the Slack thread before continuing.");
   else show("notice", "Segment saved. The next segment is ready.");
   return updated;
 }
 
-async function findXLink(view, { suppliedLink = "", probe = false, checkParent = false } = {}) {
+async function findXLink(view, { suppliedLink = "", probe = false, checkParent = false, preferParent = false } = {}) {
   const targetId = view.target?.id ?? "";
   const account = settings.account;
   const posts = `https://x.com/${account}`;
   const profile = targetId ? `${posts}/with_replies` : posts;
   const ownThread = view.target?.handle.toLowerCase() === account.toLowerCase();
+  const parentFirst = ownThread || (preferParent && Boolean(view.target));
   const exact = suppliedLink ? xLink(suppliedLink) : null;
   if (suppliedLink && (!exact || exact.handle.toLowerCase() !== account.toLowerCase() || exact.id === targetId)) {
     throw new Error(`Enter the published draft’s link from @${account}.`);
   }
-  const checks = exact ? [[exact.url, 0]] : ownThread
+  const checks = exact ? [[exact.url, 0]] : parentFirst
     ? [[view.target.url, 0], [posts, 1250], [view.target.url, 3500], [profile, 0]] : [[profile, 0], [profile, 2500], [profile, 7000]];
   const sources = probe ? checks.slice(0, ownThread ? 2 : 1) : checks;
   const notBefore = Math.floor(Math.max(Number(view.ts) * 1000, view.startedAt || 0) / 1000) * 1000;
   const options = { account, text: view.text, notBefore, targetId };
   let openedPage = checks[0][0];
-  const tab = await chrome.tabs.create({ url: openedPage, active: ownThread || Boolean(exact) });
-  const navigate = async (page) => {
+  const tab = await chrome.tabs.create({ url: openedPage, active: parentFirst || Boolean(exact) });
+  const navigate = async (page, { foreground = false } = {}) => {
+    if (foreground) await chrome.tabs.update(tab.id, { active: true });
     if (openedPage === page) await chrome.tabs.reload(tab.id);
     else await chrome.tabs.update(tab.id, { url: page });
     openedPage = page;
@@ -251,7 +254,7 @@ async function findXLink(view, { suppliedLink = "", probe = false, checkParent =
     await waitForXTab(tab.id, new URL(openedPage).pathname);
     const [execution] = await chrome.scripting.executeScript({
       target: { tabId: tab.id }, func: findPublication, injectImmediately: true,
-      args: [{ ...options, page: openedPage, candidate, inspectParent }, probe ? 2500 : ownThread || exact ? 11000 : 6500],
+      args: [{ ...options, page: openedPage, candidate, inspectParent }, candidate || ownThread ? 11000 : probe ? 2500 : 6500],
     });
     if (execution?.result?.accountMismatch) throw new Error(`Switch X to @${account} before continuing.`);
     return execution?.result;
@@ -277,19 +280,21 @@ async function findXLink(view, { suppliedLink = "", probe = false, checkParent =
         link = result.url;
         break;
       }
-      await navigate(result.url);
+      // X can omit the reply's conversation in a background tab.
+      await navigate(result.url, { foreground: true });
       link = (await lookup(result.url))?.url;
       if (link) break;
       reviewCandidate = result.url;
     }
-    if (checkParent && probe && readable && !link && view.target) {
-      if (openedPage !== view.target.url) await navigate(view.target.url);
+    if (checkParent && probe && readable && !link && !reviewCandidate && !ambiguous && view.target) {
+      if (openedPage !== view.target.url) await navigate(view.target.url, { foreground: true });
+      else await chrome.tabs.update(tab.id, { active: true });
       const { parentState } = await lookup(undefined, true) ?? {};
       const reason = missingParentReason(parentState);
       if (reason) {
         throw Object.assign(new Error(reason), { parentDeleted: true });
       }
-      if (parentState === "unavailable" && !reviewCandidate && !ambiguous) {
+      if (parentState === "unavailable") {
         throw Object.assign(new Error("X says the reply target is unavailable. Check the target before publishing."), { itemReview: true });
       }
     }
@@ -317,7 +322,7 @@ function missingParentReason(state) {
 
 async function missingReviewParent(view) {
   const page = view.target.url;
-  const tab = await chrome.tabs.create({ url: page, active: view.target.handle.toLowerCase() === settings.account.toLowerCase() });
+  const tab = await chrome.tabs.create({ url: page, active: true });
   try {
     await waitForXTab(tab.id, new URL(page).pathname);
     const [result] = await chrome.scripting.executeScript({
@@ -507,17 +512,18 @@ function reviewUi() {
   ui("check").hidden = canClaim || view.state === "posted" || canceled;
   ui("verify").hidden = canceled || view.pending || (!view.parentReview && !view.reviewReason &&
     (view.state !== "claimed" || (view.signature && !view.attempted)));
+  ui("verify-canceled").hidden = !canceled || view.pending;
   ui("cancel-draft").hidden = !usable() || view.pending || ["posted", "canceled", "conflict"].includes(view.state);
   ui("publish").hidden = !canPublish;
   ui("copy-draft").hidden = !canPublish;
   const destination = canPublish ? xDestination(view) : null;
   ui("open-x").hidden = busy || !destination;
   ui("open-x").href = destination || "#";
-  ui("receipt").hidden = !canSave;
+  ui("receipt").hidden = !canSave && !(canceled && !view.pending);
   ui("release").hidden = !canSave || Boolean(view.step) || view.duplicateClaim || Boolean(view.matchedX || view.parentReview || view.reviewReason);
   ui("more-actions").hidden = !canPublish && ui("release").hidden;
   let hint = "";
-  if (canceled) hint = view.cancelReason || "Cancellation is recorded in the original Slack thread.";
+  if (canceled) hint = view.cancelReason || "Recheck X to record an existing publication in Slack.";
   else if (view.pending) hint = "A Slack receipt may be pending. Check its thread before clearing the 📝 reaction.";
   else if (view.batchIssue) hint = view.batchIssue;
   else if (view.parentReview) hint = "Publishing is paused for this draft and its copies. Verify the exact reply on X or cancel the draft.";
@@ -613,7 +619,8 @@ async function processBatchItem(entry, mode, signal) {
     const step = view.step;
     const held = view.state === "review" || (mode === "publish" && item.view.batchIssue);
     if (publish && held && mode !== "retry") {
-      const reason = view.target && !view.matchedX && await missingReviewParent(view);
+      const reason = view.target && !view.matchedX && !view.attempted && !view.parentReview?.candidate &&
+        await missingReviewParent(view);
       if (reason && !signal.aborted) return cancelBatchItem(group, view, reason);
       views.set(view.id, { ...view, batchIssue: item.view.batchIssue });
       return "review";
@@ -981,9 +988,24 @@ ui("verify").addEventListener("click", () => void runPublishing(async () => {
   if (view.pending || (!view.parentReview && !view.reviewReason && (!view.openedHere || !view.attempted))) return;
   await navigator.locks.request(submissionKey(view), { ifAvailable: true }, async (lock) => {
     if (!lock) throw new Error("This X submission is already being checked in another panel.");
-    await verifyOnX(group, view, suppliedLink || view.matchedX || "");
+    await verifyOnX(group, view, suppliedLink || view.matchedX || view.parentReview?.candidate || "");
   });
 }));
+
+async function recheckCanceled(group, view, suppliedLink = "") {
+  const link = await findXLink(view, { suppliedLink: suppliedLink || view.parentReview?.candidate || "", preferParent: true });
+  await recordLink(group, view, link, { reconcileCanceled: true });
+}
+
+ui("verify-canceled").addEventListener("click", () => void runPublishing(async () => {
+  const approval = first(current().group).approval;
+  const { group } = await refreshSelection();
+  if (first(group).approval !== approval) throw new Error("The Slack draft changed. Check the updated draft first.");
+  const view = await inspectGroup(api, settings, group);
+  views.set(view.id, view);
+  if (view.state === "canceled" && !view.pending) await recheckCanceled(group, view, ui("published-link").value.trim());
+}));
+
 ui("publish").addEventListener("click", () => void runPublishing(async () => {
   const { group, view: before } = await refreshSelection();
   const view = await recoverLocalClaim(await inspectGroup(api, settings, group));
@@ -1002,11 +1024,17 @@ ui("receipt").addEventListener("submit", (event) => {
   event.preventDefault();
   const link = ui("published-link").value.trim();
   void runPublishing(async () => {
+    const approval = first(current().group).approval;
     const { group, view: before } = await refreshSelection();
     const view = await recoverLocalClaim(await inspectGroup(api, settings, group));
     views.set(view.id, view);
     if (view.state === "posted") {
       show("notice", "Publication is already recorded in Slack.");
+      return;
+    }
+    if (view.state === "canceled" && !view.pending) {
+      if (first(group).approval !== approval) throw new Error("The Slack draft changed. Check the updated draft first.");
+      await recheckCanceled(group, view, link);
       return;
     }
     if (before.ts !== view.ts || before.signature !== view.signature || before.step !== view.step) {
