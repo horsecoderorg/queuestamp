@@ -1,4 +1,4 @@
-# Publishing Queue verification
+# QueueStamp verification
 
 ## Browser test
 

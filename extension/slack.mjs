@@ -66,7 +66,7 @@ export function callbackUrl() {
 
 export function slackManifest() {
   return {
-    display_information: { name: "Publishing Queue in Chrome" },
+    display_information: { name: "QueueStamp" },
     oauth_config: { redirect_urls: [callbackUrl()], scopes: { user: scopes }, pkce_enabled: true },
     settings: { token_rotation_enabled: false },
   };

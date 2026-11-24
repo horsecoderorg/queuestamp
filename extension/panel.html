@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Publishing workspace</title>
+  <title>QueueStamp</title>
   <link rel="stylesheet" href="panel.css">
   <script type="module" src="panel.mjs"></script>
 </head>
 <body>
   <main>
     <header>
-      <div><h1>Publishing workspace</h1><p id="connection">Connect Slack to load your queue.</p></div>
+      <div><h1>QueueStamp</h1><p id="connection">Connect Slack to load your queue.</p></div>
       <button id="settings-button" class="secondary" type="button" aria-expanded="false">Settings</button>
     </header>
     <p id="notice" class="notice" role="status" hidden></p>
@@ -20,10 +20,10 @@
       <form id="settings-form">
         <label>Slack app Client ID<input name="clientId" autocomplete="off" placeholder="123456789.987654321" required></label>
         <label>Slack queue channel ID<input name="channel" autocomplete="off" placeholder="C0123456789" required></label>
-        <label>Trusted queue senders<input name="senders" autocomplete="off" placeholder="Slack member IDs, separated by commas" required></label>
-        <label>Trusted Monitord receipt senders<input name="receiptSenders" autocomplete="off" placeholder="Slack member or bot IDs" required></label>
-        <label>Publishing Slack member ID<input name="publisher" autocomplete="off" placeholder="Filled after first Slack connection"></label>
         <label>X account<input name="account" autocomplete="off" placeholder="@handle" required></label>
+        <label>Publishing Slack member ID<input name="publisher" autocomplete="off" placeholder="Filled after first Slack connection"></label>
+        <label>Trusted queue senders (optional)<input name="senders" autocomplete="off" placeholder="Slack member or bot IDs, separated by commas"></label>
+        <label>Trusted legacy receipt senders (optional)<input name="receiptSenders" autocomplete="off" placeholder="Slack member or bot IDs, separated by commas"></label>
         <p class="small">Use the same publishing Slack account and channel on every device.</p>
         <div class="actions">
           <button type="submit" id="save-settings">Save settings</button>
@@ -31,6 +31,23 @@
           <button type="button" id="disconnect" class="text-button" hidden>Disconnect</button>
         </div>
       </form>
+      <details>
+        <summary>Where to find the settings</summary>
+        <dl class="settings-help">
+          <dt>Slack app Client ID</dt>
+          <dd>In your Slack app, open Basic Information → App Credentials and copy Client ID.</dd>
+          <dt>Slack queue channel ID</dt>
+          <dd>Open the channel in Slack, click its name, then scroll to the bottom of the channel details to copy the ID.</dd>
+          <dt>X account</dt>
+          <dd>Open Profile on X and enter the @handle shown beneath your display name.</dd>
+          <dt>Publishing Slack member ID</dt>
+          <dd>Connect Slack fills this for you. To look it up manually, open your own Slack profile and choose More → Copy member ID.</dd>
+          <dt>Trusted queue senders</dt>
+          <dd>Optional. Enter the IDs of users or bots that send structured drafts. For a member, choose More → Copy member ID in Slack. For a bot, use <code class="inline-code">bot_id</code> from its message payload.</dd>
+          <dt>Trusted legacy receipt senders</dt>
+          <dd>Optional. Enter the IDs of users or bots that wrote receipts before QueueStamp. Separate multiple IDs in either sender field with commas.</dd>
+        </dl>
+      </details>
       <details>
         <summary>Set up Slack authorization</summary>
         <p>In <a href="https://api.slack.com/apps" target="_blank" rel="noreferrer">Your Slack Apps</a>, add this redirect URL under <strong>OAuth &amp; Permissions</strong>. The app needs PKCE and the user scopes shown in the manifest.</p>

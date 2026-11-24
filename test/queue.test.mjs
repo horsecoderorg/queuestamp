@@ -15,9 +15,9 @@ const target = "https://x.com/target/status/1963000000000000000";
 
 const command = (ts, id, args = {}, user = "USENDER") => ({
   user, ts, text: "```json\n" + JSON.stringify({
-    type: "monitor_command", command: "x-persona-enqueue", actor: "Horse Coder",
+    type: "monitor_command", command: "x-persona-enqueue", actor: "Example Publisher",
     args: { id, kind: "post", approved_at: "2025-10-09T10:00:00Z", text: "Approved draft.", ...args },
-  }) + "\n```\n*Sent using* <@UCONNECTOR|Cursor>",
+  }) + "\n```\n*Sent using* <@UCONNECTOR|Example Connector>",
 });
 
 function harness(messages, comments = {}, rejects = {}) {

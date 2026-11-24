@@ -1,5 +1,5 @@
 {
-  "name": "slack-x-publishing-extension",
+  "name": "queuestamp",
   "private": true,
   "type": "module",
   "scripts": {

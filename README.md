@@ -1,15 +1,31 @@
-# Publishing Queue in Chrome
+# QueueStamp
 
 A Chrome side panel that connects directly to Slack through OAuth with PKCE. Chrome runs all application code. Slack holds claim reactions and receipts. At your instruction, the extension opens an approved draft in the signed-in X web app and clicks **Post** or **Reply**.
 
-## Install on a device
+## Install and connect Slack
 
-1. Unzip the package. In Chrome, open `chrome://extensions`, enable **Developer mode**, and select **Load unpacked**. Choose the folder containing `manifest.json`.
-2. Open **Publishing Queue** from the extensions menu. The personal package includes your queue settings. You can change them under **Settings**.
-3. In your existing Publishing Queue app in [Slack Your Apps](https://api.slack.com/apps), add the redirect URL from the extension under **OAuth & Permissions** and save it. Do this once for the Slack app. If you use a new app, **Copy Slack manifest** provides the matching user scopes and PKCE setting.
-4. Click **Connect Slack** in the Chrome panel. Use the same publishing Slack account on every device. Each Chrome profile authorizes Slack separately.
+1. Unzip the extension package, or use the `extension/` folder in a source checkout. In Chrome 116 or later, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder that contains `manifest.json`.
+2. Open **QueueStamp** from Chrome’s extensions menu. In **Settings**, choose **Set up Slack authorization** and click **Copy Slack manifest**.
+3. In [Slack Your Apps](https://api.slack.com/apps), create an app **From a manifest** in your workspace and paste the JSON. For an existing Slack app, use the copied scopes and PKCE setting, and add the extension’s exact redirect URL under **OAuth & Permissions**.
+4. Fill the required [Settings fields](#settings-fields), then click **Connect Slack** and authorize as the publishing Slack user. Each Chrome profile authorizes separately.
+5. To try a plain-text draft, send a message in the queue channel with `Post` on the first line and your draft on subsequent lines. Add ✅ as the publishing Slack user, then click **Load queue**. For a reply, use `Reply to: https://x.com/example/status/1234567890` on the first line with the actual target link.
 
-The package has a fixed Chrome extension ID, so the same redirect works on a different desktop Chrome profile or network. It requires Chrome 116 or later. To upgrade an unpacked install, replace the files in the same folder and click **Reload** for Publishing Queue in `chrome://extensions`.
+### Settings fields
+
+For a plain-text queue approved with ✅, fill the first three fields below. Click **Connect Slack** to fill the publishing member ID. The two trusted sender fields are for integrations.
+
+| Field | Where to find it |
+| --- | --- |
+| **Slack app Client ID** | Open your app in Slack Your Apps. Under **Basic Information → App Credentials**, copy **Client ID**. It looks like `123456789.987654321`. QueueStamp’s PKCE sign-in uses this ID and the scopes in the copied manifest. [Slack app credentials](https://docs.slack.dev/authentication/authorizing-with-postman) |
+| **Slack queue channel ID** | Open the queue channel in Slack, click its name at the top, and scroll to the bottom of the channel details. Copy **Channel ID**, such as `C0123456789`. In Slack on the web, you can also copy the channel segment after the workspace ID in `https://app.slack.com/client/T0123456789/C0123456789`. [Slack channel ID](https://docs.slack.dev/tools/python-slack-sdk/tutorials/uploading-files/#sharing-a-file-within-a-channel) |
+| **X account** | In the intended signed-in X account, open **Profile** and enter the **@handle** shown beneath the display name. QueueStamp accepts it with or without `@`. [X usernames](https://help.x.com/en/managing-your-account/change-x-handle) |
+| **Publishing Slack member ID** | QueueStamp fills this after **Connect Slack** with the member ID of the Slack account you authorized. To find it ahead of time, open your own Slack profile, choose **More** (the three dots), and select **Copy member ID**. This Slack user approves plain-text drafts and writes the extension’s receipts. [Slack member IDs](https://slack.com/help/articles/360003827751-Create-a-link-to-a-members-profile) |
+| **Trusted queue senders** (optional) | Add the IDs of the Slack users or bots that send structured draft messages. For a person, use their Slack profile’s **More → Copy member ID**. For a bot, use the `bot_id` from one of its queue messages in your integration’s Slack message payload. Separate multiple IDs with commas. [Slack bot message fields](https://docs.slack.dev/reference/events/message/bot_message/) |
+| **Trusted legacy receipt senders** (optional) | Add the member IDs or bot IDs that wrote publication or failure receipts before you started using QueueStamp. Obtain the IDs the same way as trusted queue senders. Leave this blank if QueueStamp is your only receipt writer. |
+
+Use the same publishing Slack user and queue channel across devices. If a channel is private, the publishing user needs access to it. If Slack reports a redirect mismatch, copy the exact URL again from **Set up Slack authorization** and save it under the Slack app’s **OAuth & Permissions → Redirect URLs**. [Slack PKCE setup](https://docs.slack.dev/authentication/using-pkce/)
+
+QueueStamp stores setup, Slack authorization, and its latest batch report in the local Chrome profile. The source and package start with blank account and workspace settings. The fixed Chrome extension ID keeps the Slack redirect URL stable across unpacked installs. To upgrade, replace the files in the current install folder and click **Reload** in `chrome://extensions`.
 
 ## Work the queue
 
@@ -24,13 +40,16 @@ The package has a fixed Chrome extension ID, so the same redirect works on a dif
 - If X explicitly says the reply target was deleted or does not exist, a publish batch can cancel the draft in Slack with the reason and target link. Evidence of a possible existing submission keeps the draft available for review.
 - Under **Show canceled**, open a draft and choose **Recheck canceled draft on X**, or paste a known published link. The extension verifies the existing publication and saves the receipt in the original Slack thread. It never submits the canceled draft again.
 - **Claim and publish on X** checks the source threads, claims the earliest copy of the queue item, then clicks the X composer button after verifying the account, draft text, and reply target. Chrome asks for access to `x.com` the first time you publish.
-- After the X click, Publishing Queue looks for the published draft and retries while X updates its timelines. When you reply to your own post, the extension starts on the parent’s page and checks your profile as a fallback. Every reply is checked against its exact parent before the link is recorded in Slack. For a thread, publish each next segment from the panel after its predecessor is recorded.
+- After the X click, QueueStamp looks for the published draft and retries while X updates its timelines. When you reply to your own post, the extension starts on the parent’s page and checks your profile as a fallback. Every reply is checked against its exact parent before the link is recorded in Slack. For a thread, publish each next segment from the panel after its predecessor is recorded.
 - If X has yet to show a matching publication, the claim stays in place. Select the draft and click **Verify on X and save** to check an earlier attempt from this Chrome profile without publishing again. To verify a particular result, paste its permalink into **Published X link** and click **Save X link to Slack**. The extension checks the link before recording the receipt.
 - An ambiguous older attempt is held for review. Check X and record the published link, or return the draft after verifying that it was never published.
-- Finish or reconcile any draft started in the former hosted queue before switching. Claims from that version that never reached Slack are visible only in that version. Keep the old publisher paused during the cutover.
 
 X prohibits scripted website automation and may suspend accounts that use it. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
 
 ## Verify
 
 Run `npm test` for the unit suite. The [verification guide](verification/README.md) covers the browser test and the TLA+/TLC model for a standalone post, a reply to another account, and a three-post thread.
+
+## Build the ZIP files
+
+From a Git checkout, run `python3 scripts/package_extension.py`. It writes an unpacked-install ZIP and a source snapshot to `dist/`. Both are built from tracked files. The source snapshot omits Git history and local setup files.

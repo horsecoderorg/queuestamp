@@ -56,7 +56,7 @@ function parseSettings() {
   if (!clientIdPattern.test(clientId)) throw new Error("Enter the Slack app’s OAuth Client ID.");
   if (!channelPattern.test(channel)) throw new Error("Enter the Slack queue channel ID.");
   if (!handlePattern.test(account)) throw new Error("Enter the X account handle.");
-  if (!senders.length || !receiptSenders.length || [...senders, ...receiptSenders].some((id) => !memberPattern.test(id)) ||
+  if ([...senders, ...receiptSenders].some((id) => !memberPattern.test(id)) ||
       (publisher && !memberPattern.test(publisher))) throw new Error("Use Slack member or bot IDs in the sender fields.");
   return { clientId, channel, account, publisher, senders, receiptSenders };
 }
@@ -186,7 +186,7 @@ async function claimLocally(group) {
 
 async function requestXAccess() {
   if (!await chrome.permissions.request({ origins: ["https://x.com/*"] })) {
-    throw new Error("Allow Publishing Queue to access x.com before publishing.");
+    throw new Error("Allow QueueStamp to access x.com before publishing.");
   }
 }
 
@@ -1063,8 +1063,7 @@ ui("release").addEventListener("click", () => {
 
 ui("redirect").textContent = callbackUrl();
 const stored = await chrome.storage.local.get(["settings", "session"]);
-const initial = await import("./profile.local.mjs").then((module) => module.profile, () => ({}));
-settings = { ...defaults, ...initial, ...stored.settings };
+settings = { ...defaults, ...stored.settings };
 session = stored.session;
 await reloadBatchReport();
 fillSettings();

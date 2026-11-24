@@ -1,4 +1,5 @@
 /extension/profile.local.mjs
 /.profile.local.json
 /node_modules/
+/dist/
 /verification/states/
