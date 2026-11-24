@@ -1,0 +1,156 @@
+# QueueStamp Slack publishing protocol
+
+QueueStamp reads approved X drafts from a configured Slack channel and posts verification, review, and cancellation receipts in the original draft’s thread. Use the [Settings guide](../README.md#settings-fields) to configure the channel, publishing Slack user, and trusted integrations.
+
+## Enqueue a draft
+
+Post a top-level Slack message. QueueStamp reads structured messages only from the configured **Trusted queue senders**, matched against Slack’s `user` or `bot_id`.
+
+The message contains a JSON object with `type: "monitor_command"`, `command: "x-persona-enqueue"`, and an `args` object. A Markdown code fence and a trailing Slack connector `Sent using` footer are accepted. QueueStamp ignores `actor`, `command_id`, and other unrecognized fields. Slack URL markup such as `<https://x.com/example/status/1000000000000000000|Target>` is decoded.
+
+| Argument | Rule |
+| --- | --- |
+| `id` | Required string matching `^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$`. Use a stable ID for the draft. |
+| `kind` | Required. Use `post` for an original post or thread, or `reply` for a reply. |
+| `text` or `texts` | One string in `text` or an ordered array of one to twenty strings in `texts`. Each string must be nonblank and at most 280 Unicode code points. `texts` takes precedence when supplied. A reply has exactly one body. |
+| `approved_at` | Required ISO 8601 timestamp with a time zone, such as `Z` or `-08:00`. |
+| `not_before` | Optional absolute timestamp with a time zone. A draft is available no earlier than either this timestamp or `approved_at`. |
+| `wait_after_previous_minutes` | Optional nonnegative number. Defaults to zero. Fractional minutes are allowed when the conversion to milliseconds yields a safe integer. Invalid values appear as **Invalid wait time**. |
+| `post_url` | Required for a reply. An X or Twitter URL in the form `https://x.com/<handle>/status/<id>`. |
+| `in_reply_to_post_id` | Required for a reply. Decimal status ID that matches `post_url`. |
+| `conversation_id` | Required for a reply. Decimal conversation ID. |
+| `target_author` | Required for a reply. The handle from `post_url`, without `@`. The comparison is case-insensitive. |
+| `mode` | Optional `manual` or `auto`. Use `auto` only for replies that should expire 90 minutes after `target_created_at`. |
+| `target_created_at` | Required for an `auto` reply. ISO 8601 timestamp with a time zone. |
+| `via` | Optional `browser` or `api` for compatibility. QueueStamp publishes through Chrome. An enqueue with `via: "api"` is rejected for replies. |
+
+Omit all four reply-target fields for original posts and threads. Encode X IDs as JSON strings to preserve their digits.
+
+### Original post or thread
+
+```json
+{
+  "type": "monitor_command",
+  "command": "x-persona-enqueue",
+  "args": {
+    "id": "thread-example-001",
+    "kind": "post",
+    "texts": ["First post in the example thread.", "Second post in the example thread."],
+    "approved_at": "2026-01-15T16:00:00Z",
+    "wait_after_previous_minutes": 15
+  }
+}
+```
+
+Use `text` for a single post. QueueStamp verifies each thread segment before publishing the next one as its reply.
+
+### Reply
+
+```json
+{
+  "type": "monitor_command",
+  "command": "x-persona-enqueue",
+  "args": {
+    "id": "reply-example-001",
+    "kind": "reply",
+    "text": "An example reply to an approved target.",
+    "approved_at": "2026-01-15T16:00:00Z",
+    "post_url": "https://x.com/example/status/1000000000000000000",
+    "in_reply_to_post_id": "1000000000000000000",
+    "conversation_id": "1000000000000000000",
+    "target_author": "example"
+  }
+}
+```
+
+### Plain-text drafts
+
+For a single post, put `Post` on the first line and the draft below it. For a reply, put `Reply to: <target URL>` on the first line using the actual X status URL, then put the draft below it. The publishing Slack user approves the message with ✅ (`white_check_mark`). This path uses the Slack message timestamp as the draft’s identity.
+
+## Draft identity, scheduling, and cancellation
+
+- Use a new ID and a new approval timestamp for an intentionally new draft. QueueStamp groups structured copies with the same text, normalized target, conversation ID, approval time, effective availability, expiry, and relative wait, even when the copies have different IDs. A publication or cancellation receipt on any copy applies to the group.
+- **Publish selected** processes selected drafts that are ready. Future-dated drafts stay queued when the batch ends. QueueStamp measures `wait_after_previous_minutes` from the latest final publication receipt saved by that Chrome profile. A profile without a previous final receipt applies the absolute availability time.
+- Use **Cancel draft** or **Cancel selected** in the panel. A cancel closes the current approval and its remaining segments. Any existing X posts stay published and can be reconciled from **Show canceled**.
+- QueueStamp reads `x-persona-enqueue` as its structured input. Slack commands named `x-persona-cancel` or `x-persona-status` belong to older integrations. QueueStamp uses its own panel for cancellation and status.
+
+## Read a receipt
+
+QueueStamp writes plain text with `chat.postMessage` as the connected publishing Slack user. Match the receipt’s `thread_ts` to the source message’s `ts`, then read `args.id` from that source. Check all known copies of an approval. The extension checks the Slack `user` against the configured publishing member ID and verifies that publication permalinks belong to the configured X account.
+
+The following examples show raw Slack message text. Some receipt prefixes retain the original **Publishing Queue** name for compatibility.
+
+### Published
+
+```text
+Published on X · 1700000000.000100
+<https://x.com/example/status/1000000000000000001|https://x.com/example/status/1000000000000000001>
+<https://x.com/example/status/1000000000000000002|https://x.com/example/status/1000000000000000002>
+```
+
+This is terminal success. The header carries the source timestamp and the following lines carry one permalink per segment in order. A single post or reply has one URL line. Obtain the item ID from the source message. A valid publication receipt takes precedence over cancellation, including when **Recheck canceled draft on X** saves the receipt later.
+
+### Thread segment
+
+```text
+Publishing Queue segment 1/2 · thread-example-001
+<https://x.com/example/status/1000000000000000001|https://x.com/example/status/1000000000000000001>
+```
+
+This records one nonfinal segment using its one-based position, segment count, and source item ID. Treat the job as in progress until the final publication receipt arrives.
+
+### Reply parent needs verification
+
+```text
+unconfirmed reply_parent_unconfirmed · 1700000000.000100 · 1
+<https://x.com/example/status/1000000000000000003|Matching text on X>
+Needs review. X showed matching text, but the exact reply parent could not be verified. Expected parent: <https://x.com/example/status/1000000000000000000|X post>.
+Hold queue item reply-example-001. Do not retry this draft or queue a copy. Verify the existing X post or prepare a corrected draft for review.
+```
+
+The header contains the source timestamp and one-based position. The next lines identify a candidate publication and the expected parent. Keep the approval held while verifying the exact reply.
+
+### Other review hold
+
+```text
+unconfirmed publishing_queue_review · 1700000000.000100 · 1
+X says the reply target is unavailable. Check the target before publishing.
+Hold queue item reply-example-001. Do not retry this draft or queue a copy.
+```
+
+Use the header to recognize the hold and display the second line as its reason. Reasons include a target that could not be viewed, multiple matches on X, an unverified submission, an expired reply, and composer problems. A later verified segment or publication receipt can resolve the review. A missing match alone is insufficient evidence to submit a replacement.
+
+### Canceled
+
+```text
+Canceled in Publishing Queue · 1700000000.000100
+Canceled queue item reply-example-001 and its copies. Stop publishing this draft and its remaining segments.
+Any posts already on X remain published.
+```
+
+Automatic cancellation adds a reason and target link before the final line:
+
+```text
+Reason: X says the reply target was deleted.
+<https://x.com/example/status/1000000000000000000|Reply target on X>
+```
+
+The other automatic cancellation reason is `X says the reply target no longer exists.` A generic unavailable notice or evidence of a possible existing publication is handled as review. Close canceled approvals and their copies, and accept a later verified publication receipt if one appears.
+
+## Slack reactions and panel-only state
+
+| Slack reaction | Meaning |
+| --- | --- |
+| ✅ `white_check_mark` | Approval of a plain-text draft by the publishing Slack user. |
+| ⏳ `hourglass_flowing_sand` | Claim on the source message. The same publishing Slack user can add it once per source. Claims have no automatic expiry. |
+| 📝 `memo` | A receipt write is in progress or needs reconciliation. QueueStamp keeps it when Slack fails to confirm a write. |
+| 🚀 `rocket` | Best-effort completion marker. Read the publication receipt for URLs. |
+| 🔓 `unlock` | A verified return of an unpublished item that was held for review and can be released. |
+
+Use the same publishing Slack user across Chrome profiles so they share the Slack claim and receipt state. QueueStamp stores submission markers, pacing, and the latest batch report in each Chrome profile. **Failed**, **Slack · Check incomplete**, and a locally verified publication with an unconfirmed Slack receipt can appear in the panel without a corresponding Slack failure message. An incomplete source check blocks actions on the affected draft while other drafts stay visible.
+
+## Older Slack integrations
+
+QueueStamp honors legacy lines only from configured **Trusted legacy receipt senders**, matched by Slack member or bot ID. A line starting with `posted` followed by a valid X URL for the configured account is a success receipt. A `posted` line without a verifiable link, or a line starting with `unconfirmed`, `failed`, or `verification blocked`, is review evidence. Older `queued position N` and `retrying` lines do not describe QueueStamp state.
+
+For implementation details, see `extension/monitord-command.mjs` for structured input, `extension/publishing-queue.mjs` for plain-text input and publication receipts, and `extension/queue.mjs` for claims, review, cancellation, and receipt recovery.

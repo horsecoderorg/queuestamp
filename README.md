@@ -29,6 +29,8 @@ QueueStamp stores setup, Slack authorization, and its latest batch report in the
 
 ## Work the queue
 
+The [Slack publishing protocol](docs/slack-protocol.md) documents how integrations enqueue posts and replies and interpret publication, review, and cancellation receipts.
+
 - **Load queue** reads the configured Slack channel and checks indicated threads for publication receipts. Copies of a trusted `x-persona-enqueue` command with the same approved text, target, approval time, and schedule share a single row, even when they have different queue IDs. A receipt on any copy completes the whole group. Previously approved plain text drafts still use a ✅ reaction.
 - **Slack · Check incomplete** means a draft’s thread could not be read completely. Other drafts still load. Open the affected row to see the Slack error, then use **Check Slack thread** or refresh once the issue is resolved.
 - Select approved rows and click **Publish selected** to publish ready drafts. Each verified publication with a saved Slack receipt leaves the active queue as it completes. Item failures and unconfirmed Slack receipts stay in the queue while the batch tries the remaining drafts.

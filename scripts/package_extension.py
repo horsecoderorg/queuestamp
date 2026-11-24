@@ -34,7 +34,7 @@ def main():
     extension = Path("extension")
     manifest = json.loads((root / extension / "manifest.json").read_bytes())
     runtime_files = {path for path in sources if path.is_relative_to(extension)}
-    runtime_files.add(Path("README.md"))
+    runtime_files.update({Path("README.md"), Path("docs/slack-protocol.md")})
     version = manifest["version"]
     write_zip(root, args.output_dir / f"QueueStamp for Chrome {version}.zip", "QueueStamp", runtime_files, extension)
     write_zip(root, args.output_dir / f"QueueStamp source {version}.zip", "QueueStamp", sources)
