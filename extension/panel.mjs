@@ -13,7 +13,7 @@ const memberPattern = /^[UBWA][A-Z0-9]+$/;
 const labels = {
   unchecked: "Unchecked", ready: "Ready", claimed: "Claimed", review: "Needs review",
   posted: "Receipt recorded", canceled: "Canceled", expired: "Expired", conflict: "Conflicting drafts",
-  scheduled: "Scheduled", invalidTiming: "Invalid wait time",
+  scheduled: "Scheduled", invalidTiming: "Invalid wait time", slackUnread: "Check incomplete",
 };
 let settings = { ...defaults };
 let session;
@@ -466,7 +466,7 @@ function queueUi() {
     selectedForBatch.className = "batch-choice";
     selectedForBatch.setAttribute("aria-label", `Select ${kind.toLowerCase()} ${item.text}`);
     selectedForBatch.checked = batchSelection.has(item.id);
-    selectedForBatch.disabled = busy || view.state === "canceled";
+    selectedForBatch.disabled = busy || ["canceled", "slackUnread"].includes(view.state);
     selectedForBatch.addEventListener("change", () => {
       if (selectedForBatch.checked) batchSelection.add(item.id);
       else batchSelection.delete(item.id);
@@ -513,7 +513,7 @@ function reviewUi() {
   ui("verify").hidden = canceled || view.pending || (!view.parentReview && !view.reviewReason &&
     (view.state !== "claimed" || (view.signature && !view.attempted)));
   ui("verify-canceled").hidden = !canceled || view.pending;
-  ui("cancel-draft").hidden = !usable() || view.pending || ["posted", "canceled", "conflict"].includes(view.state);
+  ui("cancel-draft").hidden = !usable() || view.pending || ["posted", "canceled", "conflict", "slackUnread"].includes(view.state);
   ui("publish").hidden = !canPublish;
   ui("copy-draft").hidden = !canPublish;
   const destination = canPublish ? xDestination(view) : null;
@@ -524,6 +524,7 @@ function reviewUi() {
   ui("more-actions").hidden = !canPublish && ui("release").hidden;
   let hint = "";
   if (canceled) hint = view.cancelReason || "Recheck X to record an existing publication in Slack.";
+  else if (view.state === "slackUnread") hint = view.checkIssue;
   else if (view.pending) hint = "A Slack receipt may be pending. Check its thread before clearing the 📝 reaction.";
   else if (view.batchIssue) hint = view.batchIssue;
   else if (view.parentReview) hint = "Publishing is paused for this draft and its copies. Verify the exact reply on X or cancel the draft.";
@@ -567,7 +568,7 @@ function batchEntries(mode) {
   return groups.map(first).filter((item) => {
     if (!batchSelection.has(item.id)) return false;
     const view = views.get(item.id) ?? item;
-    if (["posted", "canceled"].includes(view.state)) return false;
+    if (["posted", "canceled", "slackUnread"].includes(view.state)) return false;
     if (mode === "verify" || mode === "cancel") return true;
     if (item.waitMs === null || ["expired", "invalidTiming", "conflict"].includes(view.state)) return false;
     return mode === "retry" || !(view.state === "review" || view.batchIssue) || Boolean(view.target);
@@ -902,18 +903,30 @@ ui("load").addEventListener("click", () => void run(async () => {
   const history = await loadQueue(api, settings, { includeScheduled: true });
   const cached = await chrome.storage.local.get(history.flatMap((group) => group.map(({ draft }) => completionKey(draft))));
   const unchecked = history.filter((group) => !group.some(({ draft }) => cached[completionKey(draft)]));
-  views = await queueStates(api, settings, unchecked);
+  if (unchecked.length) show("notice", "Checking Slack threads for drafts and receipts…");
+  try {
+    views = await queueStates(api, settings, unchecked);
+  } finally {
+    show("notice", "");
+  }
   const posted = unchecked.filter(([{ draft }]) => views.get(draft.id).state === "posted");
   groups = unchecked.filter(([{ draft }]) => views.get(draft.id).state !== "posted");
   loaded = true;
   await chrome.storage.local.set(completionEntries(posted));
   for (const id of batchSelection) {
-    if (!views.has(id) || ["canceled", "posted"].includes(views.get(id).state)) batchSelection.delete(id);
+    if (!views.has(id) || ["canceled", "posted", "slackUnread"].includes(views.get(id).state)) batchSelection.delete(id);
   }
   selected = undefined;
   ui("receipt").reset();
   await reloadBatchReport();
-  if (!groups.length) show("notice", "Slack returned no eligible drafts.");
+  const blocked = [...views.values()].filter((view) => view.state === "slackUnread").length;
+  if (blocked) {
+    show("notice", `Queue loaded. Slack checks are incomplete for ${blocked} ${blocked === 1 ? "draft" : "drafts"}. Open an affected row for details.`);
+  } else if (!history.length && !settings.senders.length) {
+    show("notice", "No approved drafts found. Add ✅ to a plain-text draft or configure Trusted queue senders for drafts from an integration.");
+  } else if (!unchecked.length) {
+    show("notice", "No active drafts found.");
+  }
 }));
 ui("show-canceled").addEventListener("change", (event) => {
   showCanceled = event.target.checked;

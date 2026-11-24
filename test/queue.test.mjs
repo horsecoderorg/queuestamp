@@ -328,6 +328,44 @@ test("pauses claims when Slack still has unread history", async () => {
   await assert.rejects(loadQueue(async () => ({ messages: [], has_more: true }), settings), /could not be scanned completely/);
 });
 
+test("loads other drafts when one Slack thread cannot be read completely", async () => {
+  const broken = { ...command(first, "broken", { text: "First draft." }), reply_count: 500 };
+  const ready = command(copy, "ready", { text: "Second draft." });
+  const { api: slack } = harness([broken, ready]);
+  const api = async (method, params) => method === "conversations.replies" && params.ts === first
+    ? { messages: [broken], has_more: true }
+    : slack(method, params);
+  const groups = await loadQueue(api, settings);
+  const states = await queueStates(api, settings, groups);
+  assert.equal(states.get("broken").state, "slackUnread");
+  assert.match(states.get("broken").checkIssue, /could not be checked completely/);
+  assert.equal(states.get("ready").state, "unchecked");
+  await assert.rejects(claimDraft(api, settings, groups[0]), /could not be checked completely/);
+  assert.equal((await claimDraft(api, settings, groups[1])).openedHere, true);
+});
+
+test("stops requesting thread receipts when Slack rate limits the queue preview", async () => {
+  const messages = [
+    { ...command(first, "first-thread", { text: "First draft." }), reply_count: 1 },
+    { ...command(copy, "second-thread", { text: "Second draft." }), reply_count: 1 },
+    command("1760000000.000003", "no-thread", { text: "Third draft." }),
+  ];
+  const { api: slack } = harness(messages);
+  let reads = 0;
+  const api = async (method, params) => {
+    if (method === "conversations.replies") {
+      reads += 1;
+      throw Object.assign(new Error("Retry in 60 seconds."), { code: "ratelimited" });
+    }
+    return slack(method, params);
+  };
+  const states = await queueStates(api, settings, await loadQueue(api, settings));
+  assert.equal(reads, 1);
+  assert.equal(states.get("first-thread").state, "slackUnread");
+  assert.equal(states.get("second-thread").checkIssue, "Retry in 60 seconds.");
+  assert.equal(states.get("no-thread").state, "unchecked");
+});
+
 test("batch eligibility honors the queued absolute and relative waits", async () => {
   const due = Date.now() + 60000;
   const { api } = harness([

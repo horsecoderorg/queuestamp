@@ -33,6 +33,7 @@ const deletedId = "1963000000000000040";
 const unavailableId = "1963000000000000041";
 const missingId = "1963000000000000042";
 let unavailableState = true;
+let incompleteThread = true;
 const legacyParentId = "1963000000000000002";
 const sender = "USENDER";
 const publisher = "UPUBLISHER";
@@ -197,6 +198,7 @@ try {
     else if (method === "reactions.get") result.message = msg;
     else if (method === "conversations.replies") {
       result.messages = [msg, ...slackReceipts.filter((entry) => entry.thread_ts === msg.ts)];
+      if (msg.ts === "1763630000.000036" && incompleteThread) result.has_more = true;
       if (msg === done) result.messages.push({
         ts: "1763630000.001000", user: receipts, text: "posted https://x.com/author/status/1964000000000000000",
       });
@@ -535,6 +537,23 @@ try {
   assert.equal(clicks.length, beforeRecheck);
   assert.match(slackReceipts.filter((note) => note.thread_ts === bulkOther.ts).at(-1).text, new RegExp(`Published on X[^]*${savedBulkId}`));
   console.log("Passed: missing parents are canceled, safe retry publishes once, and canceled drafts can recover existing receipts without another X click.");
+
+  const readFailure = makeMessage("incomplete-thread", "1763630000.000036", "Unreadable Slack thread fixture");
+  readFailure.reply_count = 533;
+  messages.push(readFailure);
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  await panel.getByText("Queue loaded. Slack checks are incomplete for 1 draft.", { exact: false }).waitFor();
+  assert.match(await draft("Unreadable Slack thread fixture").innerText(), /Slack · Check incomplete/);
+  assert.equal(await select("Unreadable Slack thread fixture").isDisabled(), true);
+  assert.equal(await draft("Claimed on another device fixture").isVisible(), true);
+  await draft("Unreadable Slack thread fixture").click();
+  await panel.getByText("The Slack thread could not be checked completely.", { exact: false }).waitFor();
+  assert.equal(await panel.getByRole("button", { name: "Cancel draft" }).isVisible(), false);
+  incompleteThread = false;
+  await panel.getByRole("button", { name: "Check Slack thread" }).click();
+  await panel.locator("#draft-state").getByText("Slack · Ready", { exact: true }).waitFor();
+  assert.equal(await select("Unreadable Slack thread fixture").isEnabled(), true);
+  console.log("Passed: an incomplete Slack thread leaves other drafts visible and becomes eligible after a complete check.");
 } finally {
   await context?.close();
   server.close();

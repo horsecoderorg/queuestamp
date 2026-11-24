@@ -10,6 +10,10 @@ const definitiveErrors = new Set([
   "invalid_auth", "token_expired", "token_revoked", "missing_scope", "channel_not_found", "not_in_channel",
   "restricted_action", "is_archived", "msg_too_long", "ratelimited", "no_permission",
 ]);
+const receiptReadErrors = new Set([
+  "incomplete_thread", "thread_not_found", "no_permission", "access_denied", "channel_not_found",
+  "not_in_channel", "missing_scope", "invalid_cursor", "ratelimited", "transport", "internal_error", "service_unavailable",
+]);
 
 const owns = (message, name, userId) =>
   message.reactions?.some((reaction) => reaction.name === name && reaction.users?.includes(userId));
@@ -86,14 +90,17 @@ async function* thread(api, channel, ts) {
   let cursor = "";
   for (let page = 0; page < 6; page += 1) {
     const result = await api("conversations.replies", {
-      channel, ts, limit: 100, ...(cursor ? { cursor } : {}),
+      channel, ts, limit: 200, ...(cursor ? { cursor } : {}),
     }, true);
-    yield* result.messages ?? [];
-    cursor = result.response_metadata?.next_cursor?.trim() ?? "";
-    if (!cursor && !result.has_more) return;
-    if (!cursor) break;
+    if (!Array.isArray(result.messages)) break;
+    yield* result.messages;
+    const next = result.response_metadata?.next_cursor?.trim() ?? "";
+    if (!next && !result.has_more) return;
+    if (!next || next === cursor) break;
+    cursor = next;
   }
-  throw new Error("The Slack thread could not be checked completely. Review it in Slack before publishing.");
+  throw Object.assign(new Error("The Slack thread could not be checked completely. Review it in Slack before publishing."),
+    { code: "incomplete_thread" });
 }
 
 export function previewGroup(group, settings) {
@@ -126,13 +133,25 @@ function publicationReceipt(comment, ts, settings, legacy) {
 
 export async function queueStates(api, settings, groups) {
   const states = new Map();
+  let rateLimit;
+  const read = (...args) => {
+    if (rateLimit) throw rateLimit;
+    return api(...args);
+  };
   for (const group of groups) {
     const preview = previewGroup(group, settings);
-    if (preview.state === "posted") states.set(preview.id, preview);
-    else {
-      const { published, canceled, cancelReason, parentReview, reviewReason } = await readThreadEvidence(api, settings, group, true);
+    if (preview.state === "posted") {
+      states.set(preview.id, preview);
+      continue;
+    }
+    try {
+      const { published, canceled, cancelReason, parentReview, reviewReason } = await readThreadEvidence(read, settings, group, true);
       const state = published ? "posted" : canceled ? "canceled" : parentReview || reviewReason ? "review" : preview.state;
       states.set(preview.id, { ...preview, state, cancelReason, parentReview, reviewReason });
+    } catch (error) {
+      if (!receiptReadErrors.has(error.code)) throw error;
+      if (error.code === "ratelimited") rateLimit = error;
+      states.set(preview.id, { ...preview, state: "slackUnread", checkIssue: error.message });
     }
   }
   return states;
