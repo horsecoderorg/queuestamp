@@ -40,7 +40,8 @@ export async function slack(method, params = {}, token = "", read = false, { kee
   try {
     response = await fetch(url, {
       method: read ? "GET" : "POST", headers, body: read ? undefined : body.toString(),
-      credentials: "omit", redirect: "error", cache: "no-store", keepalive, signal: AbortSignal.timeout(15000),
+      credentials: "omit", redirect: "error", cache: "no-store", keepalive,
+      signal: keepalive ? undefined : AbortSignal.timeout(15000),
     });
   } catch {
     throw new SlackError("Slack didn’t confirm the request. Check Slack before retrying a write.", "transport");

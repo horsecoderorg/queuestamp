@@ -73,10 +73,10 @@ function api(method, params, read = false) {
   return slack(method, params, session.token, read);
 }
 
-function postPresence({ channel, token, instance }, event, line) {
+function postPresence({ channel, token, instance }, event, line, { keepalive = false } = {}) {
   const envelope = { type: "queue_event", instance, ...event };
   const text = [line, "```", JSON.stringify(envelope), "```"].join("\n");
-  return slack("chat.postMessage", { channel, text }, token, false, { keepalive: true });
+  return slack("chat.postMessage", { channel, text }, token, false, { keepalive });
 }
 
 async function startPresence() {
@@ -117,7 +117,8 @@ function stopPresence(reason) {
   presence = undefined;
   state?.controller.abort();
   if (!state?.instance) return;
-  const send = () => postPresence(state, { event: "queue-offline", at: new Date().toISOString(), reason }, "QueueStamp is offline");
+  const send = () => postPresence(state, { event: "queue-offline", at: new Date().toISOString(), reason },
+    "QueueStamp is offline", { keepalive: reason === "panel_closed" });
   // Start the keepalive request before the browser unloads the panel.
   const offline = reason === "panel_closed" ? send() : state.online.then(send);
   presenceStopping = offline.catch((error) => {
