@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build the Chrome Web Store zip
+        # Budget build only. Release uploads omit this flag so an unbumped manifest fails.
+        run: npm run package -- --skip-version-check
+
+      - name: Enforce zip size, file count, and manifest root
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import zipfile
+
+          zips = sorted(pathlib.Path("dist").glob("queuestamp-chrome-*.zip"))
+          if len(zips) != 1:
+              raise SystemExit(f"expected one store zip, found {zips}")
+          path = zips[0]
+          size = path.stat().st_size
+          with zipfile.ZipFile(path) as archive:
+              names = [name for name in archive.namelist() if not name.endswith("/")]
+          print(f"zip={path} bytes={size} files={len(names)}")
+          if size > 131_072:
+              raise SystemExit(f"zip is {size} bytes, above the 131072-byte budget")
+          if len(names) > 25:
+              raise SystemExit(f"zip contains {len(names)} files, above the 25-file budget")
+          if "manifest.json" not in names:
+              raise SystemExit("manifest.json is missing from the zip root")
+          PY
