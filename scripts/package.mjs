@@ -1,6 +1,5 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -10,6 +9,7 @@ export const ZIP_SIZE_BUDGET_BYTES = 131_072;
 export const FILE_COUNT_BUDGET = 25;
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?$/;
+const ZIP_ENTRY_TIME = new Date("2000-01-01T00:00:00Z");
 
 export function parseReleaseVersion(value) {
   const match = RELEASE_VERSION.exec(String(value ?? "").trim());
@@ -144,7 +144,7 @@ export function assertStoreArchive(entryNames) {
 function runCommand(command, args, options = {}) {
   const result = spawnSync(command, args, {
     encoding: "utf8",
-    env: { ...process.env, COPYFILE_DISABLE: "1" },
+    env: { ...process.env, COPYFILE_DISABLE: "1", TZ: "UTC", ZIPOPT: "" },
     ...options,
   });
   if (result.error) {
@@ -163,19 +163,16 @@ function listZipEntries(zipPath) {
     .filter(Boolean);
 }
 
-function writeStoreZip(zipPath, files) {
-  const stage = fs.mkdtempSync(path.join(os.tmpdir(), "queuestamp-store-"));
-  try {
-    for (const file of files) {
-      const dest = path.join(stage, file.path);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(file.fullPath, dest);
-    }
-    fs.rmSync(zipPath, { force: true });
-    runCommand("zip", ["-X", "-q", path.resolve(zipPath), ...files.map((file) => file.path)], { cwd: stage });
-  } finally {
-    fs.rmSync(stage, { recursive: true, force: true });
+function writeStoreZip(zipPath, files, stage) {
+  for (const file of files) {
+    const dest = path.join(stage, file.path);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(file.fullPath, dest);
+    fs.chmodSync(dest, 0o644);
+    fs.utimesSync(dest, ZIP_ENTRY_TIME, ZIP_ENTRY_TIME);
   }
+  const entries = files.map((file) => `./${file.path}`).sort();
+  runCommand("zip", ["-X", "-q", path.resolve(zipPath), ...entries], { cwd: stage });
 }
 
 export function packageStoreZip({
@@ -208,19 +205,21 @@ export function packageStoreZip({
   }
   fs.mkdirSync(outputDir, { recursive: true });
   const zipPath = path.join(outputDir, `queuestamp-chrome-${manifest.version}.zip`);
+  const tempDir = fs.mkdtempSync(path.join(outputDir, ".queuestamp-store-"));
+  const tempZip = path.join(tempDir, path.basename(zipPath));
   try {
-    writeStoreZip(zipPath, included);
-    const files = assertStoreArchive(listZipEntries(zipPath));
-    const byteSize = fs.statSync(zipPath).size;
+    writeStoreZip(tempZip, included, path.join(tempDir, "extension"));
+    const files = assertStoreArchive(listZipEntries(tempZip));
+    const byteSize = fs.statSync(tempZip).size;
     if (byteSize > ZIP_SIZE_BUDGET_BYTES) {
       throw new Error(
         `Chrome Web Store zip is ${byteSize} bytes, above the ${ZIP_SIZE_BUDGET_BYTES}-byte (128 KB) budget`,
       );
     }
+    fs.renameSync(tempZip, zipPath);
     return { zipPath, version: manifest.version, byteSize, fileCount: files.length, files, excluded };
-  } catch (error) {
-    fs.rmSync(zipPath, { force: true });
-    throw error;
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 

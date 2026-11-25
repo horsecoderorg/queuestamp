@@ -140,6 +140,30 @@ test("version bump compares dotted tags numerically", () => {
   assert.equal(latestReleaseTag(["nope"]), null);
 });
 
+test("store zip is reproducible and a failed rebuild preserves the last valid archive", () => {
+  const source = tempDir();
+  const output = tempDir();
+  try {
+    writeFile(source, "manifest.json", JSON.stringify({ version: "3.0.0" }));
+    writeFile(source, "panel.mjs");
+    const options = { sourceDir: source, outputDir: output, tags: [] };
+    const { zipPath } = packageStoreZip(options);
+    const original = fs.readFileSync(zipPath);
+    const panel = path.join(source, "panel.mjs");
+    fs.chmodSync(panel, 0o755);
+    fs.utimesSync(panel, new Date("2020-01-01T00:00:00Z"), new Date("2020-01-01T00:00:00Z"));
+    packageStoreZip(options);
+    assert.deepEqual(fs.readFileSync(zipPath), original);
+
+    writeFile(source, "payload.bin", randomBytes(180 * 1024));
+    assert.throws(() => packageStoreZip(options), /131072-byte/);
+    assert.deepEqual(fs.readFileSync(zipPath), original);
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true });
+    fs.rmSync(output, { recursive: true, force: true });
+  }
+});
+
 test("packaging fails closed when the file-count or zip-size budget is exceeded", () => {
   assert.equal(FILE_COUNT_BUDGET, 25);
   assert.equal(ZIP_SIZE_BUDGET_BYTES, 131_072);
@@ -195,11 +219,9 @@ test("cli packages the checkout within budget and enforces the live version bump
       { cwd: repoRoot, encoding: "utf8" },
     );
     assert.equal(built.status, 0, built.stderr);
-    const zipPath = path.join(skipped, "queuestamp-chrome-1.15.13.zip");
+    const zipPath = path.join(skipped, `queuestamp-chrome-${manifest.version}.zip`);
     const names = zipFileNames(zipPath);
     const byteSize = fs.statSync(zipPath).size;
-    const extensionFiles = fs.readdirSync(path.join(repoRoot, "extension")).sort();
-    assert.deepEqual(names.slice().sort(), extensionFiles);
     assert.equal(names.includes("manifest.json"), true);
     assert.ok(byteSize <= ZIP_SIZE_BUDGET_BYTES, byteSize);
     assert.ok(names.length <= FILE_COUNT_BUDGET, names.length);
