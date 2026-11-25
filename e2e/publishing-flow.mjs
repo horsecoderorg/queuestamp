@@ -26,6 +26,10 @@ const batchPath = join(extension, "batch.mjs");
 const batchSource = await readFile(batchPath, "utf8");
 await writeFile(batchPath, batchSource.replace(/minimumBatchSpacingMs = [^;]+;/,
   `minimumBatchSpacingMs = ${fixtureSpacingMs};`));
+// Use the HTTPS fixture directly for keepalive writes, since DevTools interception ends on page unload.
+const slackPath = join(extension, "slack.mjs");
+const slackSource = await readFile(slackPath, "utf8");
+await writeFile(slackPath, slackSource.replace('https://slack.com/api/', 'https://${keepalive ? "x.com" : "slack.com"}/api/'));
 
 const keyPath = join(fixtureDir, "key.pem");
 const certPath = join(fixtureDir, "cert.pem");
@@ -238,7 +242,7 @@ try {
   context = await chromium.launchPersistentContext(userDataDir, {
     channel: "chromium", executablePath: process.env.PUBLISHING_TEST_CHROMIUM, headless: true, args: [
       `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
-      "--no-proxy-server", `--host-resolver-rules=MAP x.com 127.0.0.1:${server.address().port}, MAP slack.com 127.0.0.1:${server.address().port}, MAP * ~NOTFOUND`,
+      "--no-proxy-server", `--host-resolver-rules=MAP x.com 127.0.0.1:${server.address().port}, MAP * ~NOTFOUND`,
       `--ignore-certificate-errors-spki-list=${certPin}`,
     ],
   });
@@ -272,9 +276,6 @@ try {
     } else if (method === "reactions.remove") {
       msg.reactions = msg.reactions.filter((reaction) => reaction.name !== params.get("name"));
     } else if (method === "chat.postMessage") {
-      if (!params.has("thread_ts")) {
-        return route.fulfill({ json: capturePresence(params, req.headers().authorization) });
-      }
       if (["1763630000.000026", "1763630000.000038"].includes(msg.ts)) {
         return route.fulfill({ json: { ok: false, error: "ratelimited" } });
       }
