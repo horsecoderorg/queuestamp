@@ -900,6 +900,7 @@ try {
   assert.equal(await select("Remember a canceled approval").count(), 0);
 
   cancellationThreadUnread = true;
+  const beforeReopen = presenceEvents.length;
   await panel.reload();
   await panel.getByRole("button", { name: "Load queue" }).click();
   await canceledFilter.waitFor();
@@ -916,7 +917,7 @@ try {
   assert.equal(await select("Remember a canceled approval").isEnabled(), true);
   console.log("Passed: canceled approvals and copies stay out of the active queue during a later Slack read failure, while a new approval is selectable.");
 
-  const firstPresence = await waitForPresence("queue-online");
+  const firstPresence = await waitForPresence("queue-online", beforeReopen);
   assert.equal(firstPresence.type, "queue_event");
   assert.equal(firstPresence.line, "QueueStamp is online");
   assert.equal(firstPresence.version, manifest.version);

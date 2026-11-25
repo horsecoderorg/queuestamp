@@ -180,7 +180,7 @@ QueueStamp is online
 
 ### Offline
 
-The panel that announced availability sends `queue-offline` when it stops accepting work. If you have another panel open for the same queue, refresh it after closing the announcing panel to start a new session.
+The panel that announced availability sends `queue-offline` when it stops accepting work. If another panel for the same queue has already loaded, it can then announce a new session.
 
 QueueStamp is offline
 

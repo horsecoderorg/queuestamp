@@ -82,13 +82,13 @@ function postPresence({ channel, token, instance }, event, line) {
 async function startPresence() {
   if (!usable() || !loaded || presence) return;
   const scope = `queue-presence:${session.teamId}:${settings.channel}:${session.userId}`;
-  const state = { channel: settings.channel, token: session.token };
+  const state = { channel: settings.channel, token: session.token, controller: new AbortController() };
   presence = state;
   const pendingCount = groups.filter(([{ draft }]) => views.get(draft.id)?.state !== "canceled").length;
   try {
     await presenceStopping;
-    await navigator.locks.request(scope, { ifAvailable: true }, async (lock) => {
-      if (!lock || presence !== state) return;
+    await navigator.locks.request(scope, { signal: state.controller.signal }, async () => {
+      if (presence !== state) return;
       const instance = await navigator.locks.request("queue-presence-instance", async () => {
         const { presenceInstance } = await chrome.storage.local.get("presenceInstance");
         if (presenceInstance) return presenceInstance;
@@ -115,6 +115,7 @@ async function startPresence() {
 function stopPresence(reason) {
   const state = presence;
   presence = undefined;
+  state?.controller.abort();
   if (!state?.instance) return;
   const send = () => postPresence(state, { event: "queue-offline", at: new Date().toISOString(), reason }, "QueueStamp is offline");
   // Start the keepalive request before the browser unloads the panel.
@@ -1301,6 +1302,7 @@ fillSettings();
 openSettings(!usable());
 render();
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.session && !changes.session.newValue) stopPresence("disconnected");
   const key = batchReportKey();
   if (area !== "local" || !key || !changes[key] || batch) return;
   batchReport = changes[key].newValue;
