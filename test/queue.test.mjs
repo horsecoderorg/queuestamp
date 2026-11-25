@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { earliestBatchTime, waitUntil } from "../extension/batch.mjs";
+import { draftAvailableAt, earliestBatchTime, waitUntil } from "../extension/batch.mjs";
 import { activeQueue, cancelDraft, claimDraft, inspectGroup, loadQueue, previewGroup, queueStates, releaseAfterVerification, saveLink, saveParentReview, xDestination } from "../extension/queue.mjs";
 
 const settings = {
@@ -366,6 +366,29 @@ test("stops requesting thread receipts when Slack rate limits the queue preview"
   assert.equal(states.get("no-thread").state, "unchecked");
 });
 
+test("keeps a trusted cancellation despite incomplete receipt pages and lets publication take precedence", async () => {
+  const original = { ...command(first, "closed"), reply_count: 500 };
+  const repost = { ...command(copy, "closed-copy"), reply_count: 1 };
+  const notes = { [copy]: [{
+    ts: "1760000200.000001", user: settings.publisher,
+    text: `Canceled in Publishing Queue · ${copy}\nCanceled queue item closed-copy.\nReason: Closed by operator.`,
+  }] };
+  const { api: slack } = harness([original, repost], notes);
+  const api = async (method, params) => {
+    const result = await slack(method, params);
+    return method === "conversations.replies" && params.ts === first ? { ...result, has_more: true } : result;
+  };
+  const groups = await loadQueue(api, settings);
+  const [group] = groups;
+  const states = await queueStates(api, settings, groups);
+  assert.equal(states.get("closed").state, "canceled");
+  assert.equal(states.get("closed").cancelReason, "Closed by operator.");
+  await assert.rejects(() => claimDraft(api, settings, group), { code: "incomplete_thread" });
+
+  notes[first] = [{ ts: "1760000200.000002", user: settings.publisher, text: `Published on X · ${first}\n${link1}` }];
+  assert.equal((await queueStates(api, settings, groups)).get("closed").state, "posted");
+});
+
 test("batch eligibility honors the queued absolute and relative waits", async () => {
   const due = Date.now() + 60000;
   const { api } = harness([
@@ -383,6 +406,30 @@ test("batch eligibility honors the queued absolute and relative waits", async ()
   assert.throws(() => earliestBatchTime(invalid, 0), /invalid wait time/);
   assert.equal((await claimDraft(api, settings, groups[1])).state, "invalidTiming");
   assert.equal(await waitUntil(due, AbortSignal.abort(), () => assert.fail("already stopped")), false);
+});
+
+test("publishing early skips the schedule but keeps approval, relative waits, and expiry", async () => {
+  const now = Date.now();
+  const approval = new Date(now - 1000).toISOString();
+  const due = new Date(now + 60000).toISOString();
+  const { api } = harness([
+    command(first, "approved", { approved_at: approval, not_before: due, wait_after_previous_minutes: 3 }),
+    command(copy, "future-approval", { approved_at: new Date(now + 30000).toISOString(), not_before: due }),
+    command("1760000000.000003", "expired-early", {
+      kind: "reply", mode: "auto", approved_at: approval, not_before: due, post_url: target,
+      in_reply_to_post_id: "1963000000000000000", conversation_id: "1963000000000000000",
+      target_author: "target", target_created_at: new Date(now - 91 * 60000).toISOString(),
+    }),
+  ]);
+  const [approved, futureApproval, expired] = await loadQueue(api, settings, { includeScheduled: true });
+  const preview = previewGroup(approved, settings);
+  const options = { publishEarly: true };
+  assert.equal((await claimDraft(api, settings, approved)).state, "scheduled");
+  assert.equal(draftAvailableAt(preview, options), Date.parse(approval));
+  assert.equal(earliestBatchTime({ ...preview, availableAt: draftAvailableAt(preview, options) }, now), now + 180000);
+  assert.equal((await claimDraft(api, settings, approved, options)).state, "claimed");
+  assert.equal((await claimDraft(api, settings, futureApproval, options)).state, "scheduled");
+  assert.equal((await claimDraft(api, settings, expired, options)).state, "expired");
 });
 
 test("passes draft text to the public X composer without changing it", () => {

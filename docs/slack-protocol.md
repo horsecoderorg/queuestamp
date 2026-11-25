@@ -14,7 +14,7 @@ The message contains a JSON object with `type: "monitor_command"`, `command: "x-
 | `kind` | Required. Use `post` for an original post or thread, or `reply` for a reply. |
 | `text` or `texts` | One string in `text` or an ordered array of one to twenty strings in `texts`. Each string must be nonblank and at most 280 Unicode code points. `texts` takes precedence when supplied. A reply has exactly one body. |
 | `approved_at` | Required ISO 8601 timestamp with a time zone, such as `Z` or `-08:00`. |
-| `not_before` | Optional absolute timestamp with a time zone. A draft is available no earlier than either this timestamp or `approved_at`. |
+| `not_before` | Optional absolute timestamp with a time zone. **Publish selected** requires both this timestamp and `approved_at` to have passed. **Publish now** skips this timestamp for selected drafts whose approval time has arrived and preserves waits between drafts. |
 | `wait_after_previous_minutes` | Optional nonnegative number. Defaults to zero. Fractional minutes are allowed when the conversion to milliseconds yields a safe integer. Invalid values appear as **Invalid wait time**. |
 | `post_url` | Required for a reply. An X or Twitter URL in the form `https://x.com/<handle>/status/<id>`. |
 | `in_reply_to_post_id` | Required for a reply. Decimal status ID that matches `post_url`. |

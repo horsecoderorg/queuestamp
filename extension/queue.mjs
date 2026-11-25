@@ -1,4 +1,5 @@
 import { legacyReceipt, readMonitordDraft } from "./monitord-command.mjs";
+import { draftAvailableAt } from "./batch.mjs";
 import {
   approvedBy, hasReaction, holding, readDraft, receiptLink, receiptText, saved, saving,
   slackText, xLink,
@@ -109,7 +110,8 @@ export function previewGroup(group, settings) {
   return {
     id: first.draft.id,
     ts: first.draft.ts,
-    approval: approvalKey(first.draft), availableAt: first.draft.availableAt, expiresAt: first.draft.expiresAt, waitMs: first.draft.waitMs,
+    approval: approvalKey(first.draft), approvedAt: first.draft.approvedAt, availableAt: first.draft.availableAt,
+    expiresAt: first.draft.expiresAt, waitMs: first.draft.waitMs,
     text: first.draft.texts[0],
     target: first.draft.target,
     total: first.draft.texts.length,
@@ -134,9 +136,14 @@ function publicationReceipt(comment, ts, settings, legacy) {
 export async function queueStates(api, settings, groups) {
   const states = new Map();
   let rateLimit;
-  const read = (...args) => {
+  const read = async (...args) => {
     if (rateLimit) throw rateLimit;
-    return api(...args);
+    try {
+      return await api(...args);
+    } catch (error) {
+      if (error.code === "ratelimited") rateLimit = error;
+      throw error;
+    }
   };
   for (const group of groups) {
     const preview = previewGroup(group, settings);
@@ -144,15 +151,11 @@ export async function queueStates(api, settings, groups) {
       states.set(preview.id, preview);
       continue;
     }
-    try {
-      const { published, canceled, cancelReason, parentReview, reviewReason } = await readThreadEvidence(read, settings, group, true);
-      const state = published ? "posted" : canceled ? "canceled" : parentReview || reviewReason ? "review" : preview.state;
-      states.set(preview.id, { ...preview, state, cancelReason, parentReview, reviewReason });
-    } catch (error) {
-      if (!receiptReadErrors.has(error.code)) throw error;
-      if (error.code === "ratelimited") rateLimit = error;
-      states.set(preview.id, { ...preview, state: "slackUnread", checkIssue: error.message });
-    }
+    const { published, canceled, cancelReason, parentReview, reviewReason, readError } =
+      await readThreadEvidence(read, settings, group, { preview: true });
+    const state = published ? "posted" : canceled ? "canceled" : readError ? "slackUnread"
+      : parentReview || reviewReason ? "review" : preview.state;
+    states.set(preview.id, { ...preview, state, cancelReason, parentReview, reviewReason, checkIssue: readError?.message });
   }
   return states;
 }
@@ -170,7 +173,16 @@ const parentReviewPrefix = (ts) => `unconfirmed reply_parent_unconfirmed · ${ts
 const draftReviewPrefix = (ts) => `unconfirmed publishing_queue_review · ${ts} · `;
 const cancelHeader = (ts) => `Canceled in Publishing Queue · ${ts}`;
 
-async function readThreadEvidence(api, settings, group, skipUnthreaded = false) {
+async function* previewThread(api, channel, ts, onError) {
+  try {
+    yield* thread(api, channel, ts);
+  } catch (error) {
+    if (!receiptReadErrors.has(error.code)) throw error;
+    onError(error);
+  }
+}
+
+async function readThreadEvidence(api, settings, group, { preview = false } = {}) {
   const total = group[0].draft.texts.length;
   const segments = new Map();
   const parentReviews = new Map();
@@ -180,13 +192,17 @@ async function readThreadEvidence(api, settings, group, skipUnthreaded = false) 
   let published = null;
   let canceled = false;
   let cancelReason;
+  let readError;
   const trustedReceipts = new Set(settings.receiptSenders);
 
   for (const source of group) {
     const { message } = source;
-    if (skipUnthreaded && !message.reply_count && !message.latest_reply && message.thread_ts !== source.draft.ts &&
+    if (preview && !message.reply_count && !message.latest_reply && message.thread_ts !== source.draft.ts &&
         !hasReaction(message, holding) && !hasReaction(message, saving) && !hasReaction(message, saved)) continue;
-    for await (const comment of thread(api, settings.channel, source.draft.ts)) {
+    const replies = preview
+      ? previewThread(api, settings.channel, source.draft.ts, (error) => { readError ??= error; })
+      : thread(api, settings.channel, source.draft.ts);
+    for await (const comment of replies) {
       if (comment.ts === source.draft.ts) continue;
       const [header, body, reason] = slackText(comment.text ?? "").split("\n");
       if (comment.user === settings.publisher && header === cancelHeader(source.draft.ts)) {
@@ -223,11 +239,11 @@ async function readThreadEvidence(api, settings, group, skipUnthreaded = false) 
   const urls = [];
   for (let index = 1; segments.has(index); index += 1) urls.push(segments.get(index));
   if (urls.length !== segments.size) conflict = true;
-  return { conflict, review, published, canceled, cancelReason, urls,
+  return { conflict, review, published, canceled, cancelReason, urls, readError,
     parentReview: parentReviews.get(urls.length + 1), reviewReason: reviewReasons.get(urls.length + 1) };
 }
 
-export async function inspectGroup(api, settings, group) {
+export async function inspectGroup(api, settings, group, options) {
   const [canonical] = group;
   const { draft } = canonical;
   const total = draft.texts.length;
@@ -263,7 +279,7 @@ export async function inspectGroup(api, settings, group) {
     : (hasReaction(currentMessage, saved) || (hasReaction(currentMessage, holding) && !claimed)) ? "review"
     : needsReview ? "review" : claimed ? "claimed"
     : urls.length ? "review" : draft.expiresAt !== null && draft.expiresAt < Date.now() ? "expired"
-    : draft.waitMs === null ? "invalidTiming" : draft.availableAt > Date.now() ? "scheduled" : "ready";
+    : draft.waitMs === null ? "invalidTiming" : draftAvailableAt(draft, options) > Date.now() ? "scheduled" : "ready";
 
   return {
     id: draft.id, sourceId: workflow.draft.id, ts: workflow.draft.ts, state, pending, claimed, claimElsewhere, duplicateClaim,
@@ -277,8 +293,8 @@ function react(api, settings, view, name, operation = "add") {
   return api(`reactions.${operation}`, { channel: settings.channel, timestamp: view.ts, name });
 }
 
-export async function claimDraft(api, settings, group) {
-  const view = await inspectGroup(api, settings, group);
+export async function claimDraft(api, settings, group, options) {
+  const view = await inspectGroup(api, settings, group, options);
   if (view.state !== "ready" || view.pending) return view;
   await react(api, settings, view, holding);
   return { ...view, state: "claimed", claimed: true, openedHere: true };
@@ -350,27 +366,27 @@ export async function cancelDraft(api, settings, group, before, rememberClaim, c
   });
 }
 
-export async function saveParentReview(api, settings, group, before, address, rememberClaim) {
+export async function saveParentReview(api, settings, group, before, address, rememberClaim, { publishEarly } = {}) {
   const candidate = matchingLink(address, settings.account);
   if (!candidate || !before.target || candidate.id === before.target.id) throw new Error("The X review evidence is invalid.");
-  return saveReview(api, settings, group, before, { candidate, rememberClaim });
+  return saveReview(api, settings, group, before, { candidate, rememberClaim, publishEarly });
 }
 
-export async function saveDraftReview(api, settings, group, before, reason, rememberClaim) {
-  return saveReview(api, settings, group, before, { reason, rememberClaim });
+export async function saveDraftReview(api, settings, group, before, reason, rememberClaim, { publishEarly } = {}) {
+  return saveReview(api, settings, group, before, { reason, rememberClaim, publishEarly });
 }
 
-async function saveReview(api, settings, group, before, { candidate, reason, rememberClaim }) {
+async function saveReview(api, settings, group, before, { candidate, reason, rememberClaim, publishEarly }) {
   const alreadyHeld = (view) => view.state === "posted" || view.state === "canceled" ||
     (sameSegment(view, before) && (view.parentReview || (reason && view.reviewReason)));
-  let checked = await inspectGroup(api, settings, group);
+  let checked = await inspectGroup(api, settings, group, { publishEarly });
   if (alreadyHeld(checked)) return checked;
   if (!sameSegment(checked, before) || checked.pending || !["ready", "claimed", "review"].includes(checked.state) ||
       (checked.claimed && !before.openedHere)) {
     throw new Error("Check the Slack claim before recording this X review.");
   }
   if (checked.state === "ready") {
-    checked = await claimDraft(api, settings, group);
+    checked = await claimDraft(api, settings, group, { publishEarly });
     if (checked.openedHere && rememberClaim) await rememberClaim(checked);
   }
   if (alreadyHeld(checked)) return checked;

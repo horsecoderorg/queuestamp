@@ -1,3 +1,7 @@
+export function draftAvailableAt(draft, { publishEarly = false } = {}) {
+  return publishEarly ? draft.approvedAt ?? draft.availableAt : draft.availableAt;
+}
+
 export function earliestBatchTime(draft, previousCompletion) {
   if (draft.waitMs === null) throw new Error("The draft has an invalid wait time. Correct wait_after_previous_minutes in Slack.");
   return Math.max(draft.availableAt, previousCompletion ? previousCompletion + draft.waitMs : 0);
