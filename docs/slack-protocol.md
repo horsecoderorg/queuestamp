@@ -14,7 +14,7 @@ The message contains a JSON object with `type: "monitor_command"`, `command: "x-
 | `kind` | Required. Use `post` for an original post or thread, or `reply` for a reply. |
 | `text` or `texts` | One string in `text` or an ordered array of one to twenty strings in `texts`. Each string must be nonblank and at most 280 Unicode code points. `texts` takes precedence when supplied. A reply has exactly one body. |
 | `approved_at` | Required ISO 8601 timestamp with a time zone, such as `Z` or `-08:00`. |
-| `not_before` | Optional absolute timestamp with a time zone. A draft is available no earlier than either this timestamp or `approved_at`. |
+| `not_before` | Optional absolute timestamp with a time zone. **Publish selected** requires both this timestamp and `approved_at` to have passed. An operator can explicitly confirm **Publish now** to skip this timestamp for selected drafts whose approval time has arrived. |
 | `wait_after_previous_minutes` | Optional nonnegative number. Defaults to zero. Fractional minutes are allowed when the conversion to milliseconds yields a safe integer. Invalid values appear as **Invalid wait time**. |
 | `post_url` | Required for a reply. An X or Twitter URL in the form `https://x.com/<handle>/status/<id>`. |
 | `in_reply_to_post_id` | Required for a reply. Decimal status ID that matches `post_url`. |
@@ -148,6 +148,59 @@ The other automatic cancellation reason is `X says the reply target no longer ex
 | 🔓 `unlock` | A verified return of an unpublished item that was held for review and can be released. |
 
 Use the same publishing Slack user across Chrome profiles so they share the Slack claim and receipt state. QueueStamp stores submission markers, pacing, and the latest batch report in each Chrome profile. **Failed**, **Slack · Check incomplete**, and a locally verified publication with an unconfirmed Slack receipt can appear in the panel without a corresponding Slack failure message. An incomplete source check blocks actions on the affected draft while other drafts stay visible.
+
+## Queue presence events
+
+QueueStamp sends presence as top-level messages in the configured Slack queue channel from the connected publishing Slack user. Consumers should trust only that member ID. Publication, review, and cancellation receipts remain replies in the draft’s original thread.
+
+Each message begins with a short human-readable line, followed by a fenced JSON object. The first line is for people. Read the JSON for the event and ignore unrecognized fields. Timestamp values use ISO 8601 with `Z` or an explicit UTC offset.
+
+### Online
+
+The first active panel for this profile and queue sends `queue-online` after it loads the queue. Once paused or stopped, a queue reload or a publishing action starts a new session.
+
+QueueStamp is online
+
+```json
+{
+  "type": "queue_event",
+  "event": "queue-online",
+  "instance": "2f329669-4522-4f85-ac25-c75507ddef66",
+  "started_at": "2026-11-24T09:00:00-08:00",
+  "version": "1.15.13",
+  "pending_count": 4
+}
+```
+
+- `type` and `event` are required and identify the presence envelope and transition.
+- `instance` is a required stable string for the Chrome profile. It persists across restarts.
+- `started_at` is the required start timestamp, and `version` is the required extension manifest version.
+- `pending_count` is a required nonnegative integer for queued drafts visible at the start, including scheduled drafts and excluding posted and canceled drafts.
+- `expected_until` is an optional timestamp for the expected end of the session. QueueStamp omits it when the end is unknown.
+
+### Offline
+
+The panel that announced availability sends `queue-offline` when it stops accepting work. If another panel for the same queue has already loaded, it can then announce a new session.
+
+QueueStamp is offline
+
+```json
+{
+  "type": "queue_event",
+  "event": "queue-offline",
+  "instance": "2f329669-4522-4f85-ac25-c75507ddef66",
+  "at": "2026-11-24T17:02:00-08:00",
+  "reason": "panel_closed"
+}
+```
+
+- `type`, `event`, and `instance` are required. Use `instance` to match the online event in the same channel.
+- `at` is the required transition timestamp.
+- `reason` is required. The values are `panel_closed` for a clean panel close, `paused` for a pause or settings change, `disconnected` for a Slack disconnect, and `stopped` for **Stop batch** after the current submission check finishes.
+
+Presence is best effort, and a browser crash or failed Slack request can prevent an offline event. Periodic Slack heartbeats are deferred. Integrations should enqueue only work that fits a known active window, use `expected_until` when provided, and treat old online signals conservatively. Once offline arrives, wait for the next online event before enqueueing for that instance.
+
+Presence messages are ignored by draft parsing. Approved drafts still use `x-persona-enqueue` or the approved plain-text format.
 
 ## Older Slack integrations
 

@@ -4,6 +4,7 @@ export async function findPublication({ account, text, notBefore, targetId, page
   const expectedText = normalize(text);
   const owner = `/${account.toLowerCase()}`;
   const path = new URL(page).pathname;
+  const profilePage = [owner, `${owner}/with_replies`].includes(path.toLowerCase());
   const lookingAtParent = !candidate && targetId && path.endsWith(`/status/${targetId}`);
   const articleSelector = 'article[data-testid="tweet"]';
   const stamp = (article) => {
@@ -29,8 +30,14 @@ export async function findPublication({ account, text, notBefore, targetId, page
     if (location.origin !== "https://x.com" || location.pathname.toLowerCase() !== path.toLowerCase()) return {};
     const profile = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
     if (profile && new URL(profile.href).pathname.toLowerCase() !== owner) return { accountMismatch: true };
-    readable ||= Boolean(profile);
     const articles = profile ? [...document.querySelectorAll(articleSelector)] : [];
+    if (profile && !readable) {
+      const empty = profilePage && document.querySelector('[data-testid="primaryColumn"] [data-testid="emptyState"]');
+      const emptyTimeline = empty && empty.checkVisibility({ checkVisibilityCSS: true }) &&
+        /\b(?:(?:hasn|haven)['’]t posted|no (?:posts|replies) yet)\b/i.test(empty.innerText);
+      readable = !profilePage || Boolean(emptyTimeline) ||
+        articles.some((article) => article.querySelector('a[href] time[datetime]'));
+    }
     const parent = lookingAtParent ? articles.find((article) => stamp(article)?.id === targetId) : null;
     if (inspectParent && profile && lookingAtParent) {
       if (parent) return { parentState: "present" };

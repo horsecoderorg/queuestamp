@@ -29,7 +29,7 @@ const knownErrors = {
   bad_client_secret: "Slack requires this app to be configured as a PKCE public client.",
 };
 
-export async function slack(method, params = {}, token = "", read = false) {
+export async function slack(method, params = {}, token = "", read = false, { keepalive = false } = {}) {
   const url = new URL(`https://slack.com/api/${method}`);
   const body = new URLSearchParams(params);
   if (read) url.search = body.toString();
@@ -40,7 +40,8 @@ export async function slack(method, params = {}, token = "", read = false) {
   try {
     response = await fetch(url, {
       method: read ? "GET" : "POST", headers, body: read ? undefined : body.toString(),
-      credentials: "omit", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15000),
+      credentials: "omit", redirect: "error", cache: "no-store", keepalive,
+      signal: keepalive ? undefined : AbortSignal.timeout(15000),
     });
   } catch {
     throw new SlackError("Slack didn’t confirm the request. Check Slack before retrying a write.", "transport");

@@ -1,4 +1,4 @@
-const operations = { publish: "Publish", retry: "Retry", verify: "Verify on X", cancel: "Cancel in Slack" };
+const operations = { publish: "Publish", publishNow: "Publish now", retry: "Retry", verify: "Verify on X", cancel: "Cancel in Slack" };
 const states = {
   running: "Batch running", stopping: "Stopping batch", complete: "Batch complete",
   stopped: "Batch stopped", interrupted: "Batch interrupted", failed: "Batch paused",
@@ -26,21 +26,27 @@ export function renderBatchReport(report, openDraft, canOpenDraft) {
 
   const counts = { success: 0, review: 0, failed: 0, canceled: 0, scheduled: 0, waiting: 0 };
   for (const item of report.items) counts[item.status === "working" ? "waiting" : item.status] += 1;
-  const processed = report.items.length - counts.waiting;
+  const processed = report.items.length - counts.waiting - counts.scheduled;
   const running = report.state === "running" || report.state === "stopping";
-  const success = report.mode === "verify" ? "Verified" : report.mode === "cancel" ? "Already published" : "Succeeded";
+  const success = report.mode === "verify" ? "Verified" : report.mode === "cancel" ? "Already published" : "Recorded in Slack";
   element("batch-success-label").textContent = success;
   element("batch-waiting-label").textContent = running ? "Remaining" : "Not processed";
   const time = new Date(report.finishedAt ?? report.startedAt);
   element("batch-report-time").textContent = `${operations[report.mode]} · ${time.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`;
-  element("batch-status").textContent = `${states[report.state]} · ${processed} of ${report.items.length} processed`;
+  const scheduledOnly = report.state === "complete" && counts.scheduled === report.items.length;
+  const noneVerified = report.state === "complete" && !scheduledOnly && report.newPosts === 0;
+  const status = scheduledOnly ? "No drafts due" : noneVerified ? "No new X posts verified" : states[report.state];
+  const publications = report.newPosts === undefined || noneVerified ? ""
+    : ` · ${report.newPosts} new X ${report.newPosts === 1 ? "post" : "posts"} verified`;
+  element("batch-status").textContent = `${status} · ${processed} of ${report.items.length} processed${publications}`;
   const progress = element("batch-progress");
   progress.max = report.items.length;
   progress.value = processed;
   for (const [outcome, value] of Object.entries(counts)) element(`batch-${outcome}`).textContent = value;
   const current = element("batch-current");
-  current.hidden = !report.activity;
-  current.textContent = report.activity ?? "";
+  const next = Math.min(...report.items.filter(({ status }) => status === "scheduled").map(({ availableAt }) => availableAt ?? Infinity));
+  current.textContent = report.activity || (Number.isFinite(next) ? `Next draft due ${new Date(next).toLocaleString()}.` : "");
+  current.hidden = !current.textContent;
 
   const list = element("batch-result-list");
   const scroll = list.scrollTop;

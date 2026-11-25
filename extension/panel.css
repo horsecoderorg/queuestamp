@@ -51,8 +51,12 @@ code { display: block; overflow-wrap: anywhere; padding: 8px; border-radius: 7px
 .batch-toolbar { padding: 10px 12px; margin-bottom: 12px; border-radius: 10px; background: #eef5f0; }
 .batch-toolbar .actions { margin: 6px 0; }
 .batch-toolbar .small { margin: 0; }
+.batch-selection, .batch-selection-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; }
+.batch-selection { justify-content: space-between; }
+.batch-selection-actions .text-button { padding: 3px 0; }
 .batch-report { border-color: #a8c8b8; box-shadow: 0 3px 13px #173c2410; }
-.batch-report-head { align-items: start; }
+.batch-report-head { align-items: start; flex-wrap: wrap; }
+.batch-report-controls { display: flex; flex-wrap: wrap; gap: 6px; }
 .batch-status { font-size: .95rem; font-weight: 680; }
 #batch-progress { display: block; width: 100%; height: 7px; margin-top: 7px; accent-color: var(--accent); }
 .batch-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 12px 0 0; }

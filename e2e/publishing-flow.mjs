@@ -20,6 +20,17 @@ const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
 manifest.host_permissions.push(...manifest.optional_host_permissions);
 delete manifest.optional_host_permissions;
 await writeFile(manifestPath, JSON.stringify(manifest));
+// Keep browser pacing tests short. The unit suite checks the production interval.
+const fixtureSpacingMs = 1000;
+const batchPath = join(extension, "batch.mjs");
+const batchSource = await readFile(batchPath, "utf8");
+await writeFile(batchPath, batchSource.replace(/minimumBatchSpacingMs = [^;]+;/,
+  `minimumBatchSpacingMs = ${fixtureSpacingMs};`));
+// Use the HTTPS fixture directly for keepalive writes, since DevTools interception ends on page unload.
+const slackPath = join(extension, "slack.mjs");
+const slackSource = await readFile(slackPath, "utf8");
+await writeFile(slackPath, slackSource.replace('https://slack.com/api/',
+  'https://${method === "chat.postMessage" && !params.thread_ts ? "x.com" : "slack.com"}/api/'));
 
 const keyPath = join(fixtureDir, "key.pem");
 const certPath = join(fixtureDir, "cert.pem");
@@ -34,6 +45,11 @@ const unavailableId = "1963000000000000041";
 const missingId = "1963000000000000042";
 let unavailableState = true;
 let incompleteThread = true;
+let cancellationThreadUnread = false;
+let profileNeedsFocus = false;
+let preserveProfileNav = false;
+let blockProfile = false;
+let hiddenPublication;
 const legacyParentId = "1963000000000000002";
 const sender = "USENDER";
 const publisher = "UPUBLISHER";
@@ -79,6 +95,24 @@ const compose = [];
 const clicks = [];
 const clickTimes = new Map();
 const slackReceipts = [];
+const presenceEvents = [];
+let failPresence = false;
+function capturePresence(params, authorization) {
+  const [line, , body] = params.get("text").split("\n");
+  presenceEvents.push({ ...JSON.parse(body), line, authorization, channel: params.get("channel"),
+    threadTs: params.get("thread_ts") });
+  return failPresence ? { ok: false, error: "ratelimited" } : { ok: true };
+}
+
+async function waitForPresence(event, after = 0) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const match = presenceEvents.slice(after).find((entry) => entry.event === event);
+    if (match) return match;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(`Missing Slack presence event ${event}`);
+}
 const published = [
   { id: "1964000000000000010", text: "Legacy reply fixture", target: legacyParentId, date: new Date().toISOString() },
   { id: exactId, text: exactText, target: legacyParentId, date: new Date().toISOString() },
@@ -94,6 +128,16 @@ const server = createServer({
   key: await readFile(keyPath), cert,
 }, (request, response) => {
   const url = new URL(request.url, "https://x.com");
+  if (url.pathname === "/api/chat.postMessage") {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify(capturePresence(new URLSearchParams(body), request.headers.authorization)));
+    });
+    return;
+  }
   visited.push(url.pathname);
   if (url.pathname === "/still-loading.png") {
     const timer = setTimeout(() => response.end(), 22000);
@@ -103,7 +147,7 @@ const server = createServer({
   if (url.pathname === "/clicked") {
     const text = url.searchParams.get("text");
     clicks.push(text);
-    clickTimes.set(text, Date.now());
+    clickTimes.set(text, Number(url.searchParams.get("at")) || Date.now());
     published.unshift({ id: String(1964000000000000020n + BigInt(clicks.length)), text,
       target: url.searchParams.get("target"), date: new Date().toISOString() });
     response.end("recorded");
@@ -112,9 +156,21 @@ const server = createServer({
   response.setHeader("Content-Type", "text/html; charset=UTF-8");
   const heading = '<a href="/author" data-testid="AppTabBar_Profile_Link">Profile</a>';
   if (url.pathname === "/author" || url.pathname === "/author/with_replies") {
-    return response.end(heading + published.filter((item) => Boolean(item.target) === url.pathname.endsWith("with_replies"))
-      .filter((item) => !["Legacy reply fixture", "Self thread continuation fixture", "Self thread final fixture", exactText].includes(item.text))
-      .map((item) => article(item)).join(""));
+    if (blockProfile) return response.end("<main>Profile is still loading</main>");
+    const posts = published.filter((item) => Boolean(item.target) === url.pathname.endsWith("with_replies"))
+      .filter((item) => ![hiddenPublication, "Legacy reply fixture", "Self thread continuation fixture", "Self thread final fixture", exactText].includes(item.text))
+      .map((item) => article(item)).join("");
+    const timeline = `<main data-testid="primaryColumn">${posts || '<div data-testid="emptyState">No posts yet</div>'}</main>`;
+    if (!profileNeedsFocus || url.pathname !== "/author") return response.end(heading + timeline);
+    return response.end(`${preserveProfileNav ? heading : ""}<template>${preserveProfileNav ? "" : heading}${timeline}</template><script>
+      const readyAt = performance.now() + 4500;
+      const render = () => {
+        const template = document.querySelector('template');
+        if (!document.hidden && performance.now() >= readyAt && template) template.replaceWith(template.content);
+      };
+      setTimeout(render, 4500);
+      document.addEventListener('visibilitychange', render);
+    </script>`);
   }
   if (url.pathname === `/target/status/${unavailableId}` && !unavailableState) {
     return response.end(heading + article({ id: unavailableId, text: "Parent fixture", date: "2025-11-21T00:00:00Z" }, "target"));
@@ -162,7 +218,12 @@ const server = createServer({
     const button = composer.querySelector('button');
     composer.querySelector('[contenteditable]').textContent = text + ' ';
     button.textContent = target ? 'Reply' : 'Post';
-    button.onclick = () => fetch('/clicked?' + new URLSearchParams({text,target:target??''}));
+    button.onclick = () => fetch('/clicked?' + new URLSearchParams({text,target:target??'',at:Date.now()}));
+    if (text === 'New post with failed Slack receipt fixture') {
+      const profile = document.querySelector('a');
+      profile.removeAttribute('data-testid');
+      setTimeout(() => profile.setAttribute('data-testid', 'AppTabBar_Profile_Link'), 350);
+    }
     if (text === 'Reply draft fixture') {
       composer.style.cssText = 'height:180px;overflow:auto';
       document.querySelector('#reply-spacing').style.height = '400px';
@@ -199,6 +260,10 @@ try {
     else if (method === "conversations.replies") {
       result.messages = [msg, ...slackReceipts.filter((entry) => entry.thread_ts === msg.ts)];
       if (msg.ts === "1763630000.000036" && incompleteThread) result.has_more = true;
+      if (msg.ts === "1763630000.000052" && cancellationThreadUnread) {
+        result.messages = [msg];
+        result.has_more = true;
+      }
       if (msg === done) result.messages.push({
         ts: "1763630000.001000", user: receipts, text: "posted https://x.com/author/status/1964000000000000000",
       });
@@ -212,7 +277,9 @@ try {
     } else if (method === "reactions.remove") {
       msg.reactions = msg.reactions.filter((reaction) => reaction.name !== params.get("name"));
     } else if (method === "chat.postMessage") {
-      if (msg.ts === "1763630000.000026") return route.fulfill({ json: { ok: false, error: "ratelimited" } });
+      if (["1763630000.000026", "1763630000.000038"].includes(msg.ts)) {
+        return route.fulfill({ json: { ok: false, error: "ratelimited" } });
+      }
       slackReceipts.push({ thread_ts: msg.ts, user: publisher, recordedAt: Date.now(),
         ts: `1763630010.${String(slackReceipts.length).padStart(6, "0")}`, text: params.get("text") });
     } else throw new Error(`Unexpected Slack method ${method}`);
@@ -346,7 +413,7 @@ try {
   published.unshift({ id: "1964000000000000099", text: "Batch existing X fixture", target: "", date: new Date().toISOString() });
   const select = (text) => panel.getByRole("checkbox", { name: new RegExp(text) });
   async function assertBatch(state, processed, total, counts, timeout = 30000) {
-    await panel.getByText(`${state} · ${processed} of ${total} processed`, { exact: true }).waitFor({ timeout });
+    await panel.getByText(new RegExp(`^${state} · ${processed} of ${total} processed(?: ·|$)`)).waitFor({ timeout });
     for (const [outcome, count] of Object.entries(counts)) {
       assert.equal(await panel.locator(`#batch-${outcome}`).innerText(), String(count));
     }
@@ -364,12 +431,14 @@ try {
   await select("Batch post fixture").check();
   await select("Future draft fixture").check();
   await panel.getByRole("button", { name: "Publish selected" }).click();
-  await assertBatch("Batch complete", 4, 4, { success: 3, scheduled: 1 }, 120000);
+  await assertBatch("Batch complete", 3, 4, { success: 3, scheduled: 1 }, 120000);
+  assert.match(await panel.locator("#batch-status").innerText(), /4 new X posts verified$/);
   assert.deepEqual(clicks.slice(clicksBeforeVerify), ["Batch post fixture", "Batch thread root fixture",
     "Batch thread continuation fixture", "Batch reply fixture"]);
-  await select("Future draft fixture").uncheck();
   assert.ok(slackReceipts.some((receipt) => receipt.thread_ts === batchReply.ts));
   const threadReceipts = slackReceipts.filter((receipt) => receipt.thread_ts === batchThread.ts);
+  const batchPostReceipt = slackReceipts.find((receipt) => receipt.thread_ts === batchPost.ts);
+  assert.ok(clickTimes.get("Batch thread root fixture") >= batchPostReceipt.recordedAt + fixtureSpacingMs);
   assert.equal(threadReceipts.length, 2);
   assert.match(threadReceipts[0].text, /^Publishing Queue segment 1\/2/);
   assert.match(threadReceipts[1].text, /^Published on X.*1964000000000000028.*1964000000000000029/s);
@@ -378,12 +447,31 @@ try {
   assert.equal(await select("Batch reply fixture").count(), 0);
   assert.equal(await select("Unselected draft fixture").isChecked(), false);
 
+  const clicksBeforeFuture = clicks.length;
+  const receiptsBeforeFuture = slackReceipts.length;
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await assertBatch("No drafts due", 0, 1, { success: 0, scheduled: 1 });
+  assert.match(await panel.locator("#batch-status").innerText(), /0 new X posts verified$/);
+  assert.match(await panel.locator("#batch-current").innerText(), /^Next draft due /);
+  await panel.getByText(/^Still queued\. Available /).waitFor();
+  assert.equal(await panel.locator("#batch-progress").evaluate((bar) => bar.value), 0);
+  assert.equal(clicks.length, clicksBeforeFuture);
+  assert.equal(slackReceipts.length, receiptsBeforeFuture);
+  await panel.reload();
+  await assertBatch("No drafts due", 0, 1, { success: 0, scheduled: 1 });
+  await panel.getByText(/^Still queued\. Available /).waitFor();
+  await panel.getByRole("button", { name: "Load queue" }).click();
+  await select("Future draft fixture").waitFor();
+
   await select("Stop during wait fixture").check();
   await panel.getByRole("button", { name: "Publish selected" }).click();
   await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
   await assertBatch("Batch running", 0, 1, { waiting: 1 });
+  await waitForPresence("queue-online");
+  const presenceBeforeStop = presenceEvents.length;
   await panel.getByRole("button", { name: "Stop batch" }).click();
   await assertBatch("Batch stopped", 0, 1, { success: 0, waiting: 1 });
+  assert.equal((await waitForPresence("queue-offline", presenceBeforeStop)).reason, "stopped");
   assert.equal(clickTimes.has("Stop during wait fixture"), false);
   await panel.getByRole("button", { name: "Publish selected" }).click();
   await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
@@ -420,6 +508,7 @@ try {
   const attemptsBeforeReceiptCheck = clicks.length;
   await panel.getByRole("button", { name: "Publish selected" }).click();
   await assertBatch("Batch complete", 2, 2, { success: 1, review: 1, failed: 0 });
+  assert.match(await panel.locator("#batch-status").innerText(), /1 new X post verified$/);
   assert.match(await draft("X found and Slack receipt blocked fixture").innerText(), /Slack · Receipt unconfirmed.*Verified on X/s);
   assert.equal(await panel.locator("#published-link").inputValue(), blockedLink);
   assert.equal(await panel.getByRole("button", { name: "Publish on X", exact: true }).isVisible(), false);
@@ -554,6 +643,314 @@ try {
   await panel.locator("#draft-state").getByText("Slack · Ready", { exact: true }).waitFor();
   assert.equal(await select("Unreadable Slack thread fixture").isEnabled(), true);
   console.log("Passed: an incomplete Slack thread leaves other drafts visible and becomes eligible after a complete check.");
+
+  const recovered = makeMessage("batch-no-new", "1763630000.000037", "Recover an existing post fixture");
+  const newBlocked = makeMessage("batch-new-blocked", "1763630000.000038", "New post with failed Slack receipt fixture");
+  published.unshift({ id: "1964000000000000095", text: "Recover an existing post fixture", target: "", date: new Date().toISOString() });
+  messages.push(recovered, newBlocked);
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  await select("Recover an existing post fixture").check();
+  const beforePublishingExisting = clicks.length;
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await assertBatch("No new X posts verified", 1, 1, { success: 1 });
+  assert.equal(clicks.length, beforePublishingExisting);
+  assert.match(slackReceipts.find((receipt) => receipt.thread_ts === recovered.ts).text, /1964000000000000095/);
+
+  await select("New post with failed Slack receipt fixture").check();
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await assertBatch("Batch complete", 1, 1, { success: 0, review: 1 });
+  assert.match(await panel.locator("#batch-status").innerText(), /1 new X post verified$/);
+  assert.deepEqual(clicks.slice(beforePublishingExisting), ["New post with failed Slack receipt fixture"]);
+  assert.equal(slackReceipts.some((receipt) => receipt.thread_ts === newBlocked.ts), false);
+  const lastSubmission = await panel.evaluate(async () => {
+    const key = "last-publication:TTEST:CQUEUE0001:author";
+    return (await chrome.storage.local.get(key))[key];
+  });
+  assert.ok(lastSubmission >= clickTimes.get("New post with failed Slack receipt fixture"));
+  assert.equal(await panel.getByRole("button", { name: "Publish selected" }).isDisabled(), true);
+  await panel.getByText("Use Retry selected to recheck drafts on hold.").waitFor();
+  await select("New post with failed Slack receipt fixture").uncheck();
+  console.log("Passed: batch reports distinguish scheduled drafts, reconciled posts, and new posts with a Slack writeback failure.");
+
+  const freshProfileDraft = makeMessage("focus-profile", "1763630000.000039", "Publish after the X profile loads");
+  const existingProfileDraft = makeMessage("focus-existing", "1763630000.000040", "Existing publication on a delayed X timeline");
+  const unconfirmedDraft = makeMessage("unconfirmed-focus", "1763630000.000041", "Publication still unconfirmed on X");
+  messages.push(freshProfileDraft, existingProfileDraft, unconfirmedDraft);
+  published.unshift({ id: "1964000000000000094", text: "Existing publication on a delayed X timeline",
+    target: "", date: new Date().toISOString() });
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  profileNeedsFocus = true;
+  const publicationClicks = clicks.length;
+  await select("Publish after the X profile loads").check();
+  assert.equal(await panel.locator("#batch-count").innerText(), "1 selected");
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await assertBatch("Batch complete", 1, 1, { success: 1, failed: 0 }, 70000);
+  assert.match(slackReceipts.find(({ thread_ts }) => thread_ts === freshProfileDraft.ts).text, /^Published on X/);
+  assert.deepEqual(clicks.slice(publicationClicks), ["Publish after the X profile loads"]);
+
+  preserveProfileNav = true;
+  await select("Existing publication on a delayed X timeline").check();
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await assertBatch("No new X posts verified", 1, 1, { success: 1 }, 30000);
+  assert.match(slackReceipts.find(({ thread_ts }) => thread_ts === existingProfileDraft.ts).text, /1964000000000000094/);
+  assert.equal(clicks.length, publicationClicks + 1);
+
+  profileNeedsFocus = false;
+  hiddenPublication = "Publication still unconfirmed on X";
+  await select(hiddenPublication).check();
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await assertBatch("No new X posts verified", 1, 1, { success: 0, review: 1 }, 70000);
+  assert.equal(clicks.length, publicationClicks + 2);
+  await panel.getByRole("region", { name: "Batch report" })
+    .getByText(/X hasn’t confirmed the submission yet/).waitFor();
+  const draftText = hiddenPublication;
+  hiddenPublication = undefined;
+  await panel.getByRole("button", { name: "Retry selected" }).click();
+  await assertBatch("No new X posts verified", 1, 1, { success: 1 }, 30000);
+  assert.equal(clicks.filter((text) => text === draftText).length, 1);
+  assert.match(slackReceipts.filter(({ thread_ts }) => thread_ts === unconfirmedDraft.ts).at(-1).text, /^Published on X/);
+  console.log("Passed: foreground profile recovery publishes a new post, skips a duplicate, and verifies an unconfirmed submission without reposting.");
+
+  const stalled = makeMessage("publish-again", "1763630000.000042", "Publish again after profile timeout");
+  messages.push(stalled);
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  const publishSelected = panel.getByRole("button", { name: "Publish selected" });
+  assert.equal(await publishSelected.isDisabled(), true);
+  await panel.getByText("Check the boxes beside the drafts you want to publish.").waitFor();
+  await select("Publish again after profile timeout").check();
+  await panel.evaluate(() => {
+    const original = chrome.permissions.request;
+    chrome.permissions.request = () => new Promise((resolve) => {
+      globalThis.refuseFixturePermission = () => {
+        chrome.permissions.request = original;
+        resolve(false);
+      };
+    });
+  });
+  const beforeTimeout = clicks.length;
+  await publishSelected.click();
+  const feedback = panel.locator("#batch-feedback");
+  await feedback.getByText("Starting batch. Checking access to X…").waitFor();
+  await panel.evaluate(() => globalThis.refuseFixturePermission());
+  await feedback.getByText("Allow QueueStamp to access x.com before publishing.").waitFor();
+  assert.equal(clicks.length, beforeTimeout);
+
+  blockProfile = true;
+  await publishSelected.click();
+  await assertBatch("No new X posts verified", 1, 1, { success: 0, failed: 1 }, 70000);
+  await panel.getByText(/X didn’t finish loading @author for the duplicate check/).first().waitFor();
+  assert.equal(clicks.length, beforeTimeout);
+  assert.equal(await publishSelected.isEnabled(), true);
+  blockProfile = false;
+  await publishSelected.click();
+  await assertBatch("Batch complete", 1, 1, { success: 1, failed: 0 }, 70000);
+  assert.deepEqual(clicks.slice(beforeTimeout), ["Publish again after profile timeout"]);
+  assert.match(slackReceipts.find(({ thread_ts }) => thread_ts === stalled.ts).text, /^Published on X/);
+  console.log("Passed: batch guidance, permission feedback, and retrying a preflight timeout from Publish selected.");
+
+  const nextWeek = new Date(Date.now() + 7 * 86400000).toISOString();
+  const earlyPost = makeMessage("publish-now", "1763630000.000043", "Publish now approved post", { not_before: nextWeek });
+  const earlyMatch = makeMessage("publish-now-match", "1763630000.000044", "Existing scheduled X publication", { not_before: nextWeek });
+  const earlyPaced = makeMessage("publish-now-paced", "1763630000.000045", "Publish now paced post", {
+    not_before: nextWeek, wait_after_previous_minutes: 0.1,
+  });
+  const futureApproval = makeMessage("publish-now-unapproved", "1763630000.000046", "Await scheduled approval", {
+    approved_at: new Date(Date.now() + 86400000).toISOString(), not_before: nextWeek,
+  });
+  const unselectedEarly = makeMessage("publish-now-unselected", "1763630000.000047", "Unselected scheduled post", { not_before: nextWeek });
+  messages.push(earlyPost, earlyMatch, earlyPaced, futureApproval, unselectedEarly);
+  const existingScheduledId = "1964000000000000093";
+  published.unshift({ id: existingScheduledId, text: "Existing scheduled X publication", target: "", date: new Date().toISOString() });
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  const publishNow = panel.getByRole("button", { name: "Publish now", exact: true });
+  await select("Await scheduled approval").check();
+  assert.equal(await publishNow.isVisible(), false);
+  for (const title of ["Publish now approved post", "Existing scheduled X publication", "Publish now paced post"]) {
+    await select(title).check();
+  }
+  const beforeEarly = clicks.length;
+  await publishSelected.click();
+  await assertBatch("No drafts due", 0, 4, { scheduled: 4, success: 0 });
+  assert.equal(clicks.length, beforeEarly);
+  await publishNow.click();
+  await panel.getByRole("button", { name: "Keep schedule", exact: true }).click();
+  assert.equal(clicks.length, beforeEarly);
+  await publishNow.click();
+  await panel.getByRole("button", { name: "Confirm early publish", exact: true }).click();
+  await assertBatch("Batch complete", 3, 4, { scheduled: 1, success: 3 }, 120000);
+  assert.match(await panel.locator("#batch-report-time").innerText(), /^Publish now ·/);
+  assert.match(await panel.locator("#batch-status").innerText(), /2 new X posts verified$/);
+  assert.deepEqual(clicks.slice(beforeEarly), ["Publish now approved post", "Publish now paced post"]);
+  const earlyReceipts = slackReceipts.filter(({ thread_ts }) => [earlyPost.ts, earlyMatch.ts, earlyPaced.ts].includes(thread_ts));
+  assert.equal(earlyReceipts.length, 3);
+  const matchedReceipt = earlyReceipts.find(({ thread_ts }) => thread_ts === earlyMatch.ts);
+  assert.match(matchedReceipt.text, new RegExp(existingScheduledId));
+  assert.ok(clickTimes.get("Publish now paced post") >= matchedReceipt.recordedAt + 6000);
+  assert.equal(slackReceipts.some(({ thread_ts }) => [futureApproval.ts, unselectedEarly.ts].includes(thread_ts)), false);
+  assert.equal(await select("Await scheduled approval").isEnabled(), true);
+  assert.equal(await select("Unselected scheduled post").isChecked(), false);
+  console.log("Passed: Publish now bypasses only the selected approved schedule, preserves relative pacing, and saves verified Slack receipts without duplicates.");
+
+  const regularSelection = makeMessage("select-ready", "1763630000.000048", "Ready draft for selection");
+  const scheduledSelection = makeMessage("select-scheduled", "1763630000.000049", "Scheduled draft for selection", {
+    not_before: new Date(Date.now() + 7 * 86400000).toISOString(),
+  });
+  const canceledSelection = makeMessage("select-canceled", "1763630000.000050", "Canceled draft for selection");
+  canceledSelection.reply_count = 1;
+  slackReceipts.push({ thread_ts: canceledSelection.ts, ts: "1763630010.000100", user: publisher,
+    text: `Canceled in Publishing Queue · ${canceledSelection.ts}` });
+  let unreadSelection = messages.find(({ ts }) => ts === "1763630000.000036");
+  if (!unreadSelection) {
+    unreadSelection = makeMessage("incomplete-thread", "1763630000.000036", "Unreadable Slack thread fixture");
+    unreadSelection.reply_count = 533;
+    messages.push(unreadSelection);
+  }
+  incompleteThread = true;
+  messages.push(regularSelection, scheduledSelection, canceledSelection);
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  await panel.getByRole("checkbox", { name: "Show canceled" }).check();
+
+  const selectAll = panel.getByRole("button", { name: "Select all", exact: true });
+  const selectScheduled = panel.getByRole("button", { name: "Select scheduled", exact: true });
+  const clearSelection = panel.getByRole("button", { name: "Clear selection", exact: true });
+  const batchCount = panel.locator("#batch-count");
+  const checkedChoices = panel.locator("#drafts input[type=checkbox]:checked");
+  await panel.locator("#batch-select-all:enabled").waitFor();
+  const enabledCount = await panel.locator("#drafts input[type=checkbox]:enabled").count();
+  const beforeBulk = { clicks: clicks.length, tabs: compose.length, claims: reacted.length, receipts: slackReceipts.length };
+
+  await selectAll.click();
+  assert.equal(await checkedChoices.count(), enabledCount);
+  assert.equal(await batchCount.innerText(), `${enabledCount} selected`);
+  assert.equal(await selectAll.isDisabled(), true);
+  for (const title of ["Canceled draft for selection", "Unreadable Slack thread fixture"]) {
+    assert.equal(await select(title).isDisabled(), true);
+    assert.equal(await select(title).isChecked(), false);
+  }
+  const readyChoice = select("Ready draft for selection");
+  await readyChoice.uncheck();
+  assert.equal(await selectAll.isEnabled(), true);
+  await selectAll.click();
+  assert.equal(await readyChoice.isChecked(), true);
+
+  await selectScheduled.click();
+  assert.equal(await readyChoice.isChecked(), false);
+  assert.equal(await select("Scheduled draft for selection").isChecked(), true);
+  assert.equal(await selectScheduled.isDisabled(), true);
+  assert.equal(await panel.getByRole("button", { name: "Publish now", exact: true }).isEnabled(), true);
+
+  await clearSelection.click();
+  assert.equal(await batchCount.innerText(), "0 selected");
+  assert.equal(await checkedChoices.count(), 0);
+  assert.equal(await clearSelection.isDisabled(), true);
+  assert.equal(await panel.getByRole("button", { name: "Publish selected", exact: true }).isDisabled(), true);
+  assert.deepEqual({ clicks: clicks.length, tabs: compose.length, claims: reacted.length, receipts: slackReceipts.length }, beforeBulk);
+  console.log("Passed: bulk selection covers eligible rows, replaces the selection with scheduled drafts, and clears checks without X or Slack writes.");
+
+  const collapseFixture = makeMessage("collapse-report", "1763630000.000051", "Draft waiting in a collapsible report", {
+    wait_after_previous_minutes: 60,
+  });
+  messages.push(collapseFixture);
+  await panel.setViewportSize({ width: 320, height: 680 });
+  await panel.evaluate(() => chrome.storage.local.set({ "last-publication:TTEST:CQUEUE0001:author": Date.now() }));
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  await select("Draft waiting in a collapsible report").check();
+  const submissionsBeforeCollapse = clicks.length;
+  const receiptsBeforeCollapse = slackReceipts.length;
+  await panel.getByRole("button", { name: "Publish selected", exact: true }).click();
+  await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
+  const reportBody = panel.locator("#batch-report-body");
+  const collapseReport = panel.getByRole("button", { name: "Collapse batch report", exact: true });
+  const expandReport = panel.getByRole("button", { name: "Expand batch report", exact: true });
+  const stopBatch = panel.getByRole("button", { name: "Stop batch", exact: true });
+
+  await collapseReport.click();
+  assert.equal(await expandReport.getAttribute("aria-expanded"), "false");
+  assert.equal(await reportBody.isVisible(), false);
+  await assertBatch("Batch running", 0, 1, {});
+  assert.equal(await stopBatch.isVisible(), true);
+  await stopBatch.click();
+  await assertBatch("Batch stopped", 0, 1, {});
+  assert.equal(await reportBody.isVisible(), false);
+
+  await panel.reload();
+  await assertBatch("Batch stopped", 0, 1, {});
+  assert.equal(await reportBody.isVisible(), false);
+  await expandReport.click();
+  assert.equal(await collapseReport.getAttribute("aria-expanded"), "true");
+  assert.equal(await reportBody.isVisible(), true);
+  await assertBatch("Batch stopped", 0, 1, { waiting: 1 });
+  await panel.reload();
+  await collapseReport.waitFor();
+  assert.equal(await reportBody.isVisible(), true);
+  assert.equal(clicks.length, submissionsBeforeCollapse);
+  assert.equal(slackReceipts.length, receiptsBeforeCollapse);
+  console.log("Passed: collapse persists while status and Stop batch work, and the stopped report expands after reload.");
+
+  const rememberedCancel = makeMessage("remember-canceled", "1763630000.000052", "Remember a canceled approval");
+  const rememberedCopy = makeMessage("remember-canceled-copy", "1763630000.000053", "Remember a canceled approval");
+  const renewed = makeMessage("new-approval-after-cancel", "1763630000.000054", "Remember a canceled approval", {
+    approved_at: "2025-11-21T08:00:00Z",
+  });
+  rememberedCancel.reply_count = 1;
+  messages.push(rememberedCancel, rememberedCopy);
+  slackReceipts.push({ thread_ts: rememberedCancel.ts, ts: "1763630010.000101", user: publisher,
+    text: `Canceled in Publishing Queue · ${rememberedCancel.ts}\nCanceled queue item remember-canceled.\nReason: Canceled for testing.` });
+  const beforeInitialPresence = presenceEvents.length;
+  await panel.getByRole("button", { name: "Load queue" }).click();
+  const canceledFilter = panel.getByRole("checkbox", { name: "Show canceled" });
+  await canceledFilter.waitFor();
+  assert.equal(await select("Remember a canceled approval").count(), 0);
+  const firstPresence = await waitForPresence("queue-online", beforeInitialPresence);
+  assert.equal(firstPresence.type, "queue_event");
+  assert.equal(firstPresence.line, "QueueStamp is online");
+  assert.equal(firstPresence.version, manifest.version);
+  assert.equal(firstPresence.channel, "CQUEUE0001");
+  assert.equal(firstPresence.authorization, "Bearer fixture-token");
+  assert.equal(firstPresence.threadTs, null);
+  assert.match(firstPresence.instance, /^[0-9a-f-]{36}$/);
+  assert.ok(firstPresence.started_at.endsWith("Z") && Number.isFinite(Date.parse(firstPresence.started_at)));
+  assert.ok(Number.isSafeInteger(firstPresence.pending_count) && firstPresence.pending_count >= 0);
+  cancellationThreadUnread = true;
+  const beforeClose = presenceEvents.length;
+  // Keep the fixture page alive while we observe the request initiated by pagehide.
+  await panel.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
+  assert.equal((await waitForPresence("queue-offline", beforeClose)).reason, "panel_closed");
+  await panel.reload();
+
+  const beforeFailedOnline = presenceEvents.length;
+  failPresence = true;
+  await panel.getByRole("button", { name: "Load queue" }).click();
+  const failedOnline = await waitForPresence("queue-online", beforeFailedOnline);
+  await panel.locator("#presence-status").getByText(/Slack presence could not be updated/).waitFor();
+  assert.equal(failedOnline.instance, firstPresence.instance);
+  await canceledFilter.waitFor();
+  assert.equal(await select("Remember a canceled approval").count(), 0);
+  await canceledFilter.check();
+  await select("Remember a canceled approval").waitFor();
+  assert.equal(await select("Remember a canceled approval").isDisabled(), true);
+
+  await canceledFilter.uncheck();
+  messages.push(renewed);
+  failPresence = false;
+  const beforeOnlineRetry = presenceEvents.length;
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  const onlineAgain = await waitForPresence("queue-online", beforeOnlineRetry);
+  await panel.locator("#presence-status").waitFor({ state: "hidden" });
+  assert.equal(onlineAgain.instance, firstPresence.instance);
+  assert.equal(await select("Remember a canceled approval").count(), 1);
+  assert.equal(await select("Remember a canceled approval").isEnabled(), true);
+  console.log("Passed: canceled approvals and copies stay out of the active queue during a later Slack read failure, while a new approval is selectable.");
+
+  const beforeDisconnect = presenceEvents.length;
+  await panel.getByRole("button", { name: "Settings", exact: true }).click();
+  await panel.getByRole("button", { name: "Disconnect", exact: true }).click();
+  const offline = await waitForPresence("queue-offline", beforeDisconnect);
+  assert.equal(offline.reason, "disconnected");
+  assert.equal(offline.instance, firstPresence.instance);
+  assert.equal(offline.authorization, firstPresence.authorization);
+  assert.equal(offline.threadTs, null);
+  console.log("Passed: top-level Slack presence survives reload, reports failures, and uses the same publishing user and profile ID on disconnect.");
 } finally {
   await context?.close();
   server.close();
