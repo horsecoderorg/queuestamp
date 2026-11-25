@@ -202,10 +202,20 @@ const server = createServer({
   }
   if (url.pathname !== "/intent/tweet") return response.end();
   compose.push(url);
-  response.end(`<!doctype html><a data-testid="AppTabBar_Profile_Link">Profile</a>
-    <div role="dialog" aria-modal="true" id="composer">
+  const text = url.searchParams.get("text");
+  const target = url.searchParams.get("in_reply_to");
+  const wrongAccount = text.startsWith("Wrong account");
+  const standalone = wrongAccount || ["Batch post fixture", "Batch reply fixture", "Self thread continuation fixture"].includes(text);
+  const replyPreview = target || wrongAccount ? `<article>
+    <div data-testid="UserAvatar-Container-target"><a href="/target" role="link">Parent author</a></div>
+    <div data-testid="UserAvatar-Container-author"><div role="presentation">Avatar in reply preview</div></div>
+    </article>` : "";
+  response.end(`<!doctype html>${standalone ? `<main role="main">${replyPreview}
+    <div id="composer"><div data-testid="UserAvatar-Container-${wrongAccount ? "other_account" : "author"}">
+    <div role="presentation">Signed-in avatar</div></div>` :
+    `${heading}<div role="dialog" aria-modal="true" id="composer">`}
     <div data-testid="tweetTextarea_0" contenteditable="true" style="white-space:pre-wrap"></div>
-    <div id="reply-spacing"></div><button data-testid="tweetButton"></button></div>
+    <div id="reply-spacing"></div><button data-testid="tweetButton"></button></div>${standalone ? "</main>" : ""}
     <div aria-hidden="true" id="background" hidden>
       <div data-testid="tweetTextarea_0" contenteditable="true"></div>
       <button data-testid="tweetButtonInline">Reply</button>
@@ -213,7 +223,6 @@ const server = createServer({
     const url = new URL(location.href);
     const text = url.searchParams.get('text');
     const target = url.searchParams.get('in_reply_to');
-    document.querySelector('a').href = text.startsWith('Wrong account') ? '/other_account' : '/author';
     const composer = document.querySelector('#composer');
     const button = composer.querySelector('button');
     composer.querySelector('[contenteditable]').textContent = text + ' ';
@@ -351,7 +360,7 @@ try {
   await draft("Claimed on another device fixture").click();
   await panel.getByRole("button", { name: "Check Slack thread" }).click();
   await panel.getByRole("button", { name: "Check Slack thread" }).click({ trial: true });
-  await panel.getByText("This draft is claimed. Continue on the device that started it", { exact: false }).waitFor();
+  await panel.getByText("This Chrome profile cannot resume the Slack claim.", { exact: false }).waitFor();
   await draft("Legacy reply fixture").click();
   const beforeRecovery = visited.length;
   await panel.getByRole("button", { name: "Verify on X and save" }).click();
@@ -941,6 +950,45 @@ try {
   assert.equal(await select("Remember a canceled approval").count(), 1);
   assert.equal(await select("Remember a canceled approval").isEnabled(), true);
   console.log("Passed: canceled approvals and copies stay out of the active queue during a later Slack read failure, while a new approval is selectable.");
+
+  const unpublishedClaim = makeMessage("return-claim", "1763630000.000055", "Return unpublished claim fixture");
+  const scheduledClaim = makeMessage("return-scheduled", "1763630000.000056", "Return scheduled claim fixture", {
+    not_before: "2090-01-01T00:00:00Z",
+  });
+  const publishedClaim = makeMessage("return-published", "1763630000.000057", "Return published claim fixture");
+  const pendingClaim = makeMessage("return-pending", "1763630000.000058", "Return pending claim fixture");
+  const untouchedClaim = makeMessage("return-untouched", "1763630000.000059", "Unselected claim fixture");
+  const returnedItems = [unpublishedClaim, scheduledClaim, publishedClaim, pendingClaim];
+  for (const item of [...returnedItems, untouchedClaim]) item.reactions = structuredClone(elsewhere.reactions);
+  pendingClaim.reactions.push({ name: "memo", count: 1, users: [publisher] });
+  messages.push(...returnedItems, untouchedClaim);
+  const existingId = "1964000000000000092";
+  published.unshift({ id: existingId, text: "Return published claim fixture", target: "", date: new Date().toISOString() });
+  const hasClaim = (item) => item.reactions.some(({ name }) => name === "hourglass_flowing_sand");
+  const returnClaims = panel.getByRole("button", { name: "Return selected claims" });
+  const clicksBeforeReturn = clicks.length;
+  const composeBeforeReturn = compose.length;
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  await select("Return unpublished claim fixture").waitFor();
+  const clearReturnSelection = panel.getByRole("button", { name: "Clear selection" });
+  if (await clearReturnSelection.isEnabled()) await clearReturnSelection.click();
+  for (const text of ["Return unpublished", "Return scheduled", "Return published", "Return pending"]) await select(text).check();
+  await returnClaims.click();
+  await panel.getByRole("button", { name: "Keep claims" }).click();
+  assert.ok(returnedItems.every(hasClaim));
+  await returnClaims.click();
+  await panel.getByRole("button", { name: "Confirm batch return" }).click();
+  await assertBatch("Batch complete", 4, 4, { success: 3, review: 1, failed: 0 }, 60000);
+  assert.equal(hasClaim(unpublishedClaim), false);
+  assert.equal(hasClaim(scheduledClaim), false);
+  assert.ok([pendingClaim, untouchedClaim].every(hasClaim));
+  assert.match(await draft("Return scheduled claim fixture").innerText(), /Slack · Scheduled/);
+  assert.equal(await select("Return unpublished claim fixture").isChecked(), true);
+  assert.equal(await draft("Return published claim fixture").count(), 0);
+  assert.match(slackReceipts.find(({ thread_ts }) => thread_ts === publishedClaim.ts).text, new RegExp(existingId));
+  assert.equal(compose.length, composeBeforeReturn);
+  assert.equal(clicks.length, clicksBeforeReturn);
+  console.log("Passed: confirmed batch return preserves schedules and pending holds, records exact X matches, and submits nothing to X.");
 
   const beforeDisconnect = presenceEvents.length;
   await panel.getByRole("button", { name: "Settings", exact: true }).click();

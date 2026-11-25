@@ -1,4 +1,4 @@
-const operations = { publish: "Publish", publishNow: "Publish now", retry: "Retry", verify: "Verify on X", cancel: "Cancel in Slack" };
+const operations = { publish: "Publish", publishNow: "Publish now", retry: "Retry", verify: "Verify on X", cancel: "Cancel in Slack", return: "Return claims" };
 const states = {
   running: "Batch running", stopping: "Stopping batch", complete: "Batch complete",
   stopped: "Batch stopped", interrupted: "Batch interrupted", failed: "Batch paused",
@@ -28,7 +28,8 @@ export function renderBatchReport(report, openDraft, canOpenDraft) {
   for (const item of report.items) counts[item.status === "working" ? "waiting" : item.status] += 1;
   const processed = report.items.length - counts.waiting - counts.scheduled;
   const running = report.state === "running" || report.state === "stopping";
-  const success = report.mode === "verify" ? "Verified" : report.mode === "cancel" ? "Already published" : "Recorded in Slack";
+  const success = report.mode === "verify" ? "Verified" : report.mode === "cancel" ? "Already published"
+    : report.mode === "return" ? "Resolved" : "Recorded in Slack";
   element("batch-success-label").textContent = success;
   element("batch-waiting-label").textContent = running ? "Remaining" : "Not processed";
   const time = new Date(report.finishedAt ?? report.startedAt);

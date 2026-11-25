@@ -453,8 +453,11 @@ export async function saveLink(api, settings, group, before, address, { reconcil
   });
 }
 
-export async function releaseAfterVerification(api, settings, group) {
+export async function releaseAfterVerification(api, settings, group, expectedClaim) {
   const checked = await inspectGroup(api, settings, group);
+  if (expectedClaim && (!sameSegment(checked, expectedClaim) || checked.state !== "claimed" || checked.claimElsewhere)) {
+    throw new Error("The Slack claim changed after checking X. Refresh the draft before returning it.");
+  }
   if (checked.parentReview || checked.reviewReason) throw new Error("Resolve the reply-parent review or other X review before returning this draft.");
   if (checked.duplicateClaim) throw new Error("Resolve the duplicate claims in Slack before returning this draft.");
   if (checked.pending || checked.step || !["claimed", "review"].includes(checked.state)) {
@@ -463,7 +466,8 @@ export async function releaseAfterVerification(api, settings, group) {
   await react(api, settings, checked, saving);
   try {
     const latest = await inspectGroup(api, settings, group);
-    if (latest.ts !== checked.ts || latest.parentReview || latest.reviewReason || latest.duplicateClaim || latest.step || !["claimed", "review"].includes(latest.state)) {
+    if (!sameSegment(latest, checked) || latest.parentReview || latest.reviewReason || latest.duplicateClaim || latest.step ||
+        !["claimed", "review"].includes(latest.state) || (expectedClaim && (latest.state !== "claimed" || latest.claimElsewhere))) {
       throw new Error("This draft changed. Refresh it before clearing a claim.");
     }
     if (latest.state === "review") {

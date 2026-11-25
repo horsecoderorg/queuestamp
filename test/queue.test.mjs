@@ -169,6 +169,15 @@ test("waits on uncertain old attempts and allows an explicit verified release", 
   assert.equal((await claimDraft(api, settings, group)).state, "claimed");
 });
 
+test("a verified return keeps a claim when a receipt starts after the X check", async () => {
+  const { api } = harness([command(first, "claimed")]);
+  const [group] = await loadQueue(api, settings);
+  const checked = await claimDraft(api, settings, group);
+  await api("reactions.add", { timestamp: first, name: "memo" });
+  await assert.rejects(releaseAfterVerification(api, settings, group, checked), /pending receipt/);
+  assert.equal((await inspectGroup(api, settings, group)).claimed, true);
+});
+
 test("saves a thread across devices and writes one completion receipt", async () => {
   const { api, sent } = harness([command(first, "thread", { texts: ["One", "Two"] })]);
   const [group] = await loadQueue(api, settings);

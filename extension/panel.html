@@ -103,6 +103,7 @@
           <button id="batch-retry" class="secondary" type="button">Retry selected</button>
           <button id="batch-cancel" class="secondary" type="button">Cancel selected</button>
           <button id="batch-verify" class="secondary" type="button">Verify selected on X</button>
+          <button id="batch-return" class="secondary" type="button" hidden>Return selected claims</button>
         </div>
         <p id="batch-hint" class="small" hidden></p>
         <p id="batch-feedback" class="small" role="status" hidden></p>
@@ -161,6 +162,15 @@
     <form method="dialog" class="actions">
       <button type="submit" value="keep" class="secondary" autofocus>Keep drafts</button>
       <button type="submit" value="cancel">Confirm batch cancellation</button>
+    </form>
+  </dialog>
+  <dialog id="batch-return-confirm" aria-labelledby="batch-return-title">
+    <h2 id="batch-return-title">Return selected claims?</h2>
+    <p id="batch-return-detail" class="small"></p>
+    <p class="small">QueueStamp saves verified publications in Slack. Confirm that the earlier run has stopped and that the drafts you’re returning are unpublished.</p>
+    <form id="batch-return-form" method="dialog" class="actions">
+      <button type="submit" value="keep" class="secondary" autofocus>Keep claims</button>
+      <button type="submit" value="return">Confirm batch return</button>
     </form>
   </dialog>
 </body>
