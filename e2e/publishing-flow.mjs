@@ -142,7 +142,7 @@ const server = createServer({
   if (url.pathname === "/clicked") {
     const text = url.searchParams.get("text");
     clicks.push(text);
-    clickTimes.set(text, Date.now());
+    clickTimes.set(text, Number(url.searchParams.get("at")) || Date.now());
     published.unshift({ id: String(1964000000000000020n + BigInt(clicks.length)), text,
       target: url.searchParams.get("target"), date: new Date().toISOString() });
     response.end("recorded");
@@ -213,7 +213,12 @@ const server = createServer({
     const button = composer.querySelector('button');
     composer.querySelector('[contenteditable]').textContent = text + ' ';
     button.textContent = target ? 'Reply' : 'Post';
-    button.onclick = () => fetch('/clicked?' + new URLSearchParams({text,target:target??''}));
+    button.onclick = () => fetch('/clicked?' + new URLSearchParams({text,target:target??'',at:Date.now()}));
+    if (text === 'New post with failed Slack receipt fixture') {
+      const profile = document.querySelector('a');
+      profile.removeAttribute('data-testid');
+      setTimeout(() => profile.setAttribute('data-testid', 'AppTabBar_Profile_Link'), 350);
+    }
     if (text === 'Reply draft fixture') {
       composer.style.cssText = 'height:180px;overflow:auto';
       document.querySelector('#reply-spacing').style.height = '400px';
@@ -655,6 +660,11 @@ try {
   assert.match(await panel.locator("#batch-status").innerText(), /1 new X post verified$/);
   assert.deepEqual(clicks.slice(beforePublishingExisting), ["New post with failed Slack receipt fixture"]);
   assert.equal(slackReceipts.some((receipt) => receipt.thread_ts === newBlocked.ts), false);
+  const lastSubmission = await panel.evaluate(async () => {
+    const key = "last-publication:TTEST:CQUEUE0001:author";
+    return (await chrome.storage.local.get(key))[key];
+  });
+  assert.ok(lastSubmission >= clickTimes.get("New post with failed Slack receipt fixture"));
   assert.equal(await panel.getByRole("button", { name: "Publish selected" }).isDisabled(), true);
   await panel.getByText("Use Retry selected to recheck drafts on hold.").waitFor();
   await select("New post with failed Slack receipt fixture").uncheck();

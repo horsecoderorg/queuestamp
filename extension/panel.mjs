@@ -475,7 +475,9 @@ async function submitInX(group, view, signal, onPublication, options) {
       return view;
     }
     const startedAt = Date.now();
-    await chrome.storage.local.set({ [key]: { digest, startedAt }, [pacingKey()]: startedAt });
+    const composerWaitMs = 15000;
+    // Reserve the composer window in case the panel closes while the click is pending.
+    await chrome.storage.local.set({ [key]: { digest, startedAt }, [pacingKey()]: startedAt + composerWaitMs });
     if (signal?.aborted) {
       await chrome.storage.local.remove(key);
       await chrome.tabs.remove(tab.id).catch(() => {});
@@ -485,8 +487,9 @@ async function submitInX(group, view, signal, onPublication, options) {
     views.set(view.id, attempt);
     const [execution] = await chrome.scripting.executeScript({
       target: { tabId: tab.id }, func: clickComposer,
-      args: [{ account: settings.account, text: view.text, targetId: view.target?.id ?? "" }],
+      args: [{ account: settings.account, text: view.text, targetId: view.target?.id ?? "" }, composerWaitMs],
     }).catch(() => []);
+    await chrome.storage.local.set({ [pacingKey()]: Date.now() }).catch(() => {});
     if (execution?.result?.error) {
       await chrome.storage.local.remove(key);
       views.set(view.id, view);
