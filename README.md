@@ -56,4 +56,14 @@ Run `npm test` for the unit suite. The [verification guide](verification/README.
 
 ## Build the ZIP files
 
-From a Git checkout, run `python3 scripts/package_extension.py`. It writes an unpacked-install ZIP and a source snapshot to `dist/`. Both are built from tracked files. The source snapshot omits Git history and local setup files.
+From a Git checkout, run `python3 scripts/package_extension.py`. It writes an unpacked-install ZIP and a source snapshot to `dist/`. Both are built from tracked files. The source snapshot omits Git history and local setup files. The unpacked ZIP wraps files in a `QueueStamp/` directory for **Load unpacked**. Chrome Web Store uploads use the separate zip in [Publish an unlisted Chrome Web Store item](#publish-an-unlisted-chrome-web-store-item).
+
+## Publish an unlisted Chrome Web Store item
+
+`npm run package` builds a store zip directly from `extension/`. `manifest.json` is at the root of the archive, and the file is written to `dist/queuestamp-chrome-<version>.zip` using the `version` in `extension/manifest.json`.
+
+1. Run `git fetch --tags`, then bump `version` in `extension/manifest.json` so it is strictly greater than the latest `v*` Git tag. `npm run package` stops until the manifest version changes.
+2. From the repository root, run `npm run package`.
+3. Open the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole), create or update the item, and upload `dist/queuestamp-chrome-<version>.zip`. Set the visibility to **Unlisted**, then submit the item.
+
+The packager leaves out tests, source maps, dotfiles, `node_modules`, and local config or secret files such as `profile.local.mjs` and `.profile.local.json`. Continuous integration runs `npm test`, builds this zip, and fails when the archive is larger than 128 KB (131,072 bytes) or contains more than 25 files. `--skip-version-check` is only for that budget build on a commit that is already tagged. A release upload keeps the version bump check.
