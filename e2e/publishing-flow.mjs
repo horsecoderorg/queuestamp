@@ -20,6 +20,12 @@ const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
 manifest.host_permissions.push(...manifest.optional_host_permissions);
 delete manifest.optional_host_permissions;
 await writeFile(manifestPath, JSON.stringify(manifest));
+// Keep browser pacing tests short. The unit suite checks the production interval.
+const fixtureSpacingMs = 1000;
+const batchPath = join(extension, "batch.mjs");
+const batchSource = await readFile(batchPath, "utf8");
+await writeFile(batchPath, batchSource.replace(/minimumBatchSpacingMs = [^;]+;/,
+  `minimumBatchSpacingMs = ${fixtureSpacingMs};`));
 
 const keyPath = join(fixtureDir, "key.pem");
 const certPath = join(fixtureDir, "cert.pem");
@@ -84,6 +90,24 @@ const compose = [];
 const clicks = [];
 const clickTimes = new Map();
 const slackReceipts = [];
+const presenceEvents = [];
+let failPresence = false;
+function capturePresence(params, authorization) {
+  const [line, , body] = params.get("text").split("\n");
+  presenceEvents.push({ ...JSON.parse(body), line, authorization, channel: params.get("channel"),
+    threadTs: params.get("thread_ts") });
+  return failPresence ? { ok: false, error: "ratelimited" } : { ok: true };
+}
+
+async function waitForPresence(event, after = 0) {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const match = presenceEvents.slice(after).find((entry) => entry.event === event);
+    if (match) return match;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(`Missing Slack presence event ${event}`);
+}
 const published = [
   { id: "1964000000000000010", text: "Legacy reply fixture", target: legacyParentId, date: new Date().toISOString() },
   { id: exactId, text: exactText, target: legacyParentId, date: new Date().toISOString() },
@@ -99,6 +123,16 @@ const server = createServer({
   key: await readFile(keyPath), cert,
 }, (request, response) => {
   const url = new URL(request.url, "https://x.com");
+  if (url.pathname === "/api/chat.postMessage") {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      response.setHeader("Content-Type", "application/json");
+      response.end(JSON.stringify(capturePresence(new URLSearchParams(body), request.headers.authorization)));
+    });
+    return;
+  }
   visited.push(url.pathname);
   if (url.pathname === "/still-loading.png") {
     const timer = setTimeout(() => response.end(), 22000);
@@ -199,7 +233,7 @@ try {
   context = await chromium.launchPersistentContext(userDataDir, {
     channel: "chromium", executablePath: process.env.PUBLISHING_TEST_CHROMIUM, headless: true, args: [
       `--disable-extensions-except=${extension}`, `--load-extension=${extension}`,
-      "--no-proxy-server", `--host-resolver-rules=MAP x.com 127.0.0.1:${server.address().port}, MAP * ~NOTFOUND`,
+      "--no-proxy-server", `--host-resolver-rules=MAP x.com 127.0.0.1:${server.address().port}, MAP slack.com 127.0.0.1:${server.address().port}, MAP * ~NOTFOUND`,
       `--ignore-certificate-errors-spki-list=${certPin}`,
     ],
   });
@@ -233,6 +267,9 @@ try {
     } else if (method === "reactions.remove") {
       msg.reactions = msg.reactions.filter((reaction) => reaction.name !== params.get("name"));
     } else if (method === "chat.postMessage") {
+      if (!params.has("thread_ts")) {
+        return route.fulfill({ json: capturePresence(params, req.headers().authorization) });
+      }
       if (["1763630000.000026", "1763630000.000038"].includes(msg.ts)) {
         return route.fulfill({ json: { ok: false, error: "ratelimited" } });
       }
@@ -393,6 +430,8 @@ try {
     "Batch thread continuation fixture", "Batch reply fixture"]);
   assert.ok(slackReceipts.some((receipt) => receipt.thread_ts === batchReply.ts));
   const threadReceipts = slackReceipts.filter((receipt) => receipt.thread_ts === batchThread.ts);
+  const batchPostReceipt = slackReceipts.find((receipt) => receipt.thread_ts === batchPost.ts);
+  assert.ok(clickTimes.get("Batch thread root fixture") >= batchPostReceipt.recordedAt + fixtureSpacingMs);
   assert.equal(threadReceipts.length, 2);
   assert.match(threadReceipts[0].text, /^Publishing Queue segment 1\/2/);
   assert.match(threadReceipts[1].text, /^Published on X.*1964000000000000028.*1964000000000000029/s);
@@ -421,8 +460,11 @@ try {
   await panel.getByRole("button", { name: "Publish selected" }).click();
   await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
   await assertBatch("Batch running", 0, 1, { waiting: 1 });
+  await waitForPresence("queue-online");
+  const presenceBeforeStop = presenceEvents.length;
   await panel.getByRole("button", { name: "Stop batch" }).click();
   await assertBatch("Batch stopped", 0, 1, { success: 0, waiting: 1 });
+  assert.equal((await waitForPresence("queue-offline", presenceBeforeStop)).reason, "stopped");
   assert.equal(clickTimes.has("Stop during wait fixture"), false);
   await panel.getByRole("button", { name: "Publish selected" }).click();
   await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
@@ -719,6 +761,10 @@ try {
   await assertBatch("No drafts due", 0, 4, { scheduled: 4, success: 0 });
   assert.equal(clicks.length, beforeEarly);
   await publishNow.click();
+  await panel.getByRole("button", { name: "Keep schedule", exact: true }).click();
+  assert.equal(clicks.length, beforeEarly);
+  await publishNow.click();
+  await panel.getByRole("button", { name: "Confirm early publish", exact: true }).click();
   await assertBatch("Batch complete", 3, 4, { scheduled: 1, success: 3 }, 120000);
   assert.match(await panel.locator("#batch-report-time").innerText(), /^Publish now ·/);
   assert.match(await panel.locator("#batch-status").innerText(), /2 new X posts verified$/);
@@ -859,6 +905,45 @@ try {
   assert.equal(await select("Remember a canceled approval").count(), 1);
   assert.equal(await select("Remember a canceled approval").isEnabled(), true);
   console.log("Passed: canceled approvals and copies stay out of the active queue during a later Slack read failure, while a new approval is selectable.");
+
+  const firstPresence = await waitForPresence("queue-online");
+  assert.equal(firstPresence.type, "queue_event");
+  assert.equal(firstPresence.line, "QueueStamp is online");
+  assert.equal(firstPresence.version, manifest.version);
+  assert.equal(firstPresence.channel, "CQUEUE0001");
+  assert.equal(firstPresence.authorization, "Bearer fixture-token");
+  assert.equal(firstPresence.threadTs, null);
+  assert.match(firstPresence.instance, /^[0-9a-f-]{36}$/);
+  assert.ok(firstPresence.started_at.endsWith("Z") && Number.isFinite(Date.parse(firstPresence.started_at)));
+  assert.ok(Number.isSafeInteger(firstPresence.pending_count) && firstPresence.pending_count >= 0);
+  const beforeClose = presenceEvents.length;
+  await panel.reload();
+  assert.equal((await waitForPresence("queue-offline", beforeClose)).reason, "panel_closed");
+
+  const beforeFailedOnline = presenceEvents.length;
+  failPresence = true;
+  await panel.getByRole("button", { name: "Load queue" }).click();
+  const failedOnline = await waitForPresence("queue-online", beforeFailedOnline);
+  await panel.locator("#presence-status").getByText(/Slack presence could not be updated/).waitFor();
+  assert.equal(failedOnline.instance, firstPresence.instance);
+  assert.equal(await select("Remember a canceled approval").isEnabled(), true);
+
+  failPresence = false;
+  const beforeOnlineRetry = presenceEvents.length;
+  await panel.getByRole("button", { name: "Refresh queue" }).click();
+  const onlineAgain = await waitForPresence("queue-online", beforeOnlineRetry);
+  await panel.locator("#presence-status").waitFor({ state: "hidden" });
+  assert.equal(onlineAgain.instance, firstPresence.instance);
+
+  const beforeDisconnect = presenceEvents.length;
+  await panel.getByRole("button", { name: "Settings", exact: true }).click();
+  await panel.getByRole("button", { name: "Disconnect", exact: true }).click();
+  const offline = await waitForPresence("queue-offline", beforeDisconnect);
+  assert.equal(offline.reason, "disconnected");
+  assert.equal(offline.instance, firstPresence.instance);
+  assert.equal(offline.authorization, firstPresence.authorization);
+  assert.equal(offline.threadTs, null);
+  console.log("Passed: top-level Slack presence survives reload, reports failures, and uses the same publishing user and profile ID on disconnect.");
 } finally {
   await context?.close();
   server.close();

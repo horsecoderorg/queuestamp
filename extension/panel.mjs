@@ -26,6 +26,8 @@ let showCanceled = false;
 const batchSelection = new Set();
 let batch;
 let batchReport;
+let presence;
+let presenceStopping = Promise.resolve();
 
 function show(id, value) {
   const element = ui(id);
@@ -70,6 +72,59 @@ function api(method, params, read = false) {
   if (!usable()) throw new Error("Connect Slack with the publishing account to continue.");
   return slack(method, params, session.token, read);
 }
+
+function postPresence({ channel, token, instance }, event, line) {
+  const envelope = { type: "queue_event", instance, ...event };
+  const text = [line, "```", JSON.stringify(envelope), "```"].join("\n");
+  return slack("chat.postMessage", { channel, text }, token, false, { keepalive: true });
+}
+
+async function startPresence() {
+  if (!usable() || !loaded || presence) return;
+  const scope = `queue-presence:${session.teamId}:${settings.channel}:${session.userId}`;
+  const state = { channel: settings.channel, token: session.token };
+  presence = state;
+  const pendingCount = groups.filter(([{ draft }]) => views.get(draft.id)?.state !== "canceled").length;
+  try {
+    await presenceStopping;
+    await navigator.locks.request(scope, { ifAvailable: true }, async (lock) => {
+      if (!lock || presence !== state) return;
+      const instance = await navigator.locks.request("queue-presence-instance", async () => {
+        const { presenceInstance } = await chrome.storage.local.get("presenceInstance");
+        if (presenceInstance) return presenceInstance;
+        const created = crypto.randomUUID();
+        await chrome.storage.local.set({ presenceInstance: created });
+        return created;
+      });
+      if (presence !== state) return;
+      state.instance = instance;
+      const stopped = new Promise((resolve) => { state.release = resolve; });
+      state.online = postPresence(state, { event: "queue-online", started_at: new Date().toISOString(),
+        version: chrome.runtime.getManifest().version, pending_count: pendingCount }, "QueueStamp is online");
+      await state.online;
+      if (presence === state) show("presence-status", "");
+      await stopped;
+    });
+  } catch (error) {
+    if (presence === state) show("presence-status", `Slack presence could not be updated. ${error.message}`);
+  } finally {
+    if (presence === state) presence = undefined;
+  }
+}
+
+function stopPresence(reason) {
+  const state = presence;
+  presence = undefined;
+  if (!state?.instance) return;
+  const send = () => postPresence(state, { event: "queue-offline", at: new Date().toISOString(), reason }, "QueueStamp is offline");
+  // Start the keepalive request before the browser unloads the panel.
+  const offline = reason === "panel_closed" ? send() : state.online.then(send);
+  presenceStopping = offline.catch((error) => {
+    if (reason !== "panel_closed") show("presence-status", `Slack presence could not be updated. ${error.message}`);
+  }).finally(state.release);
+}
+
+window.addEventListener("pagehide", () => stopPresence("panel_closed"));
 
 async function run(action) {
   if (busy) return;
@@ -119,6 +174,17 @@ function cancellationEntries(group, view) {
 
 function pacingKey() {
   return `last-publication:${session.teamId}:${settings.channel}:${settings.account.toLowerCase()}`;
+}
+
+async function waitForSingleDraft({ group, view }) {
+  const draft = first(group);
+  if (draft.availableAt > Date.now()) throw new Error("This Slack draft is still scheduled.");
+  if (view.step) return;
+  const key = pacingKey();
+  const previous = (await chrome.storage.local.get(key))[key];
+  await waitUntil(earliestBatchTime(draft, previous), undefined, (seconds) => {
+    show("notice", `Waiting ${seconds}s for the publication interval…`);
+  });
 }
 
 function batchReportKey() {
@@ -387,7 +453,10 @@ async function verifyOnX(group, view, suppliedLink = "", onPublication) {
   return completed ?? recordLink(group, view, link);
 }
 
-async function submitInX(group, view, signal, onPublication) {
+async function submitInX(group, view, signal, onPublication, options) {
+  const draft = first(group);
+  if (draftAvailableAt(draft, options) > Date.now()) throw new Error("This Slack draft is still scheduled.");
+  if (draft.expiresAt !== null && draft.expiresAt < Date.now()) throw new Error("This reply expired before publication.");
   const destination = xDestination(view);
   if (!destination) throw new Error("The X draft has missing text or an invalid reply target.");
   const key = submissionKey(view);
@@ -406,7 +475,7 @@ async function submitInX(group, view, signal, onPublication) {
       return view;
     }
     const startedAt = Date.now();
-    await chrome.storage.local.set({ [key]: { digest, startedAt } });
+    await chrome.storage.local.set({ [key]: { digest, startedAt }, [pacingKey()]: startedAt });
     if (signal?.aborted) {
       await chrome.storage.local.remove(key);
       await chrome.tabs.remove(tab.id).catch(() => {});
@@ -770,7 +839,7 @@ async function processBatchItem(entry, mode, signal, onPublication) {
         !view.pending && !view.attempted && !view.claimElsewhere && !view.duplicateClaim && (view.reviewReason || view.parentReview);
       if (!publishable(view) && !reviewedWithoutSubmission) return "review";
       try {
-        view = await submitInX(group, view, signal, onPublication);
+        view = await submitInX(group, view, signal, onPublication, options);
       } catch (error) {
         return deferBatchReview(group, view, error, options);
       }
@@ -847,6 +916,7 @@ async function runBatch(mode, { publishEarly = false } = {}) {
     show("batch-feedback", mode === "cancel" ? "Starting cancellation…" : "Starting batch. Checking access to X…");
     if (mode !== "cancel") await requestXAccess();
     await withWorkspaceLock(async () => {
+      if (publishes) startPresence();
       const items = entries.map((entry) => {
         const title = entry.text.trim().split("\n", 1)[0];
         return { id: entry.id, title: title.length > 110 ? `${title.slice(0, 107)}…` : title, status: "waiting" };
@@ -867,8 +937,8 @@ async function runBatch(mode, { publishEarly = false } = {}) {
           const previous = (await chrome.storage.local.get(pacingKey()))[pacingKey()];
           const needsReview = ({ id }) => mode === "publish" && (views.get(id)?.state === "review" || views.get(id)?.batchIssue);
           const now = Date.now();
-          const readyTimes = entries.map((entry) => needsReview(entry) ? 0
-            : entry.availableAt > now ? Infinity : earliestBatchTime(entry, previous));
+          const readyTimes = entries.map((entry) => entry.availableAt > now ? Infinity
+            : needsReview(entry) ? 0 : earliestBatchTime(entry, previous));
           index = entries.findIndex((entry, position) => !needsReview(entry) && readyTimes[position] <= now);
           if (index < 0) index = readyTimes.findIndex((time) => time <= now);
           if (index < 0) {
@@ -925,6 +995,7 @@ async function runBatch(mode, { publishEarly = false } = {}) {
       report.finishedAt = Date.now();
       report.activity = "";
       await saveBatchReport();
+      if (controller.signal.aborted) stopPresence("stopped");
     });
   } catch (error) {
     if (!report) {
@@ -933,6 +1004,7 @@ async function runBatch(mode, { publishEarly = false } = {}) {
     }
     batchReport = { ...interruptBatchReport(report), state: "failed", finishedAt: Date.now(), activity: error.message };
     await saveBatchReport();
+    stopPresence("paused");
     throw error;
   } finally {
     batch = undefined;
@@ -944,6 +1016,7 @@ ui("settings-form").addEventListener("submit", (event) => {
   event.preventDefault();
   void run(async () => {
     const entered = parseSettings();
+    stopPresence("paused");
     settings = { ...entered, publisher: entered.publisher || session?.userId || "" };
     await chrome.storage.local.set({ settings });
     groups = [];
@@ -962,6 +1035,7 @@ ui("connect").addEventListener("click", () => void run(async () => {
   if (entered.publisher && entered.publisher !== authorized.userId) {
     throw new Error("Sign in with the configured publishing Slack account.");
   }
+  stopPresence("disconnected");
   settings = { ...entered, publisher: authorized.userId };
   session = authorized;
   await chrome.storage.local.set({ settings, session });
@@ -976,6 +1050,7 @@ ui("connect").addEventListener("click", () => void run(async () => {
   show("notice", "Slack connected.");
 }));
 ui("disconnect").addEventListener("click", () => void run(async () => {
+  stopPresence("disconnected");
   await chrome.storage.local.remove("session");
   session = undefined;
   groups = [];
@@ -1037,6 +1112,7 @@ ui("load").addEventListener("click", () => void run(async () => {
   } else if (!unchecked.length) {
     show("notice", "No active drafts found.");
   }
+  startPresence();
 }));
 ui("show-canceled").addEventListener("change", (event) => {
   showCanceled = event.target.checked;
@@ -1049,7 +1125,19 @@ ui("batch-clear-selection").addEventListener("click", () => setBatchSelection([]
 for (const mode of ["publish", "retry", "verify"]) {
   ui(`batch-${mode}`).addEventListener("click", () => void run(() => runBatch(mode)));
 }
-ui("batch-publish-now").addEventListener("click", () => void run(() => runBatch("publish", { publishEarly: true })));
+ui("batch-publish-now").addEventListener("click", () => {
+  const now = Date.now();
+  const earlyCount = batchEntries("publish").filter((draft) => canPublishEarly(draft, now)).length;
+  if (!earlyCount) return;
+  show("batch-early-detail", `Publish ${earlyCount} selected ${earlyCount === 1 ? "draft" : "drafts"} before the scheduled start time? The minimum interval and longer Slack waits still apply.`);
+  ui("batch-early-confirm").showModal();
+});
+ui("batch-early-form").addEventListener("submit", (event) => {
+  if (event.submitter?.value !== "publish") return;
+  event.preventDefault();
+  ui("batch-early-confirm").close();
+  void run(() => runBatch("publish", { publishEarly: true }));
+});
 ui("batch-cancel").addEventListener("click", () => {
   const dialog = ui("batch-cancel-confirm");
   dialog.returnValue = "";
@@ -1074,13 +1162,17 @@ ui("batch-stop").addEventListener("click", () => {
 });
 ui("claim").addEventListener("click", () => void runPublishing(async () => {
   const before = current()?.group[0].message;
+  await waitForSingleDraft(current());
   const { group } = await refreshSelection();
   if (group[0].message.ts !== before?.ts || group[0].message.text !== before?.text) {
     views.delete(selected);
     throw new Error("The Slack draft changed. Review the updated draft before publishing.");
   }
   const view = await claimLocally(group);
-  if (publishable(view)) await submitInX(group, view);
+  if (publishable(view)) {
+    startPresence();
+    await submitInX(group, view);
+  }
 }));
 ui("check").addEventListener("click", () => void run(async () => {
   const { group } = await refreshSelection();
@@ -1138,13 +1230,17 @@ ui("verify-canceled").addEventListener("click", () => void runPublishing(async (
 }));
 
 ui("publish").addEventListener("click", () => void runPublishing(async () => {
+  await waitForSingleDraft(current());
   const { group, view: before } = await refreshSelection();
   const view = await recoverLocalClaim(await inspectGroup(api, settings, group));
   views.set(selected, view);
   if (before.ts !== view.ts || before.signature !== view.signature || before.step !== view.step) {
     throw new Error("The Slack draft changed. Review the updated draft before publishing.");
   }
-  if (publishable(view)) await submitInX(group, view);
+  if (publishable(view)) {
+    startPresence();
+    await submitInX(group, view);
+  }
 }));
 ui("copy-draft").addEventListener("click", () => void run(async () => {
   const item = current();

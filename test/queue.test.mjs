@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftAvailableAt, earliestBatchTime, waitUntil } from "../extension/batch.mjs";
+import { draftAvailableAt, earliestBatchTime, minimumBatchSpacingMs, waitUntil } from "../extension/batch.mjs";
+import { readMonitordDraft } from "../extension/monitord-command.mjs";
 import { activeQueue, cancelDraft, claimDraft, inspectGroup, loadQueue, previewGroup, queueStates, releaseAfterVerification, saveLink, saveParentReview, xDestination } from "../extension/queue.mjs";
 
 const settings = {
@@ -430,6 +431,42 @@ test("publishing early skips the schedule but keeps approval, relative waits, an
   assert.equal((await claimDraft(api, settings, approved, options)).state, "claimed");
   assert.equal((await claimDraft(api, settings, futureApproval, options)).state, "scheduled");
   assert.equal((await claimDraft(api, settings, expired, options)).state, "expired");
+});
+
+test("presence announcements remain outside the draft queue", async () => {
+  const timestamp = "2026-11-24T09:00:00-08:00";
+  const events = [
+    { event: "queue-online", started_at: timestamp, version: "1.15.13", pending_count: 0 },
+    { event: "queue-offline", at: timestamp, reason: "stopped" },
+  ];
+  const reports = events.map((event, index) => {
+    const envelope = JSON.stringify({ type: "queue_event", instance: "test-profile", ...event });
+    return { ts: [first, copy][index], user: settings.publisher,
+      text: `QueueStamp is ${index === 0 ? "online" : "offline"}\n\`\`\`\n${envelope}\n\`\`\``,
+      reactions: [{ name: "white_check_mark", count: 1, users: [settings.publisher] }] };
+  });
+  for (const report of reports) {
+    assert.equal(readMonitordDraft(report, Infinity), null);
+    assert.equal(readMonitordDraft({ ...report, text: report.text.split("\n")[2] }, Infinity), null);
+  }
+  const { api } = harness(reports);
+  assert.deepEqual(await loadQueue(api, { ...settings, senders: [settings.publisher] }, { includeScheduled: true }), []);
+});
+
+test("a backlog of due drafts with zero Slack waits gets two minutes between submissions", () => {
+  assert.equal(minimumBatchSpacingMs, 120000);
+  const now = Date.now();
+  const draft = { availableAt: now - 60000, waitMs: 0 };
+  const times = [];
+  let previous = now;
+  for (let index = 0; index < 28; index += 1) {
+    previous = earliestBatchTime(draft, previous);
+    times.push(previous);
+  }
+  assert.equal(times[0], now + 120000);
+  assert.equal(times.at(-1), now + 28 * 120000);
+  assert.equal(earliestBatchTime({ ...draft, availableAt: now + 240000 }, now), now + 240000);
+  assert.equal(earliestBatchTime({ ...draft, waitMs: 180000 }, now), now + 180000);
 });
 
 test("passes draft text to the public X composer without changing it", () => {

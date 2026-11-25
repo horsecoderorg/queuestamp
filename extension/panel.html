@@ -15,6 +15,7 @@
     </header>
     <p id="notice" class="notice" role="status" hidden></p>
     <p id="error" class="notice error" role="alert" hidden></p>
+    <p id="presence-status" class="notice" role="status" hidden></p>
     <section id="settings" class="card" aria-labelledby="settings-title" hidden>
       <h2 id="settings-title">Slack and X</h2>
       <form id="settings-form">
@@ -144,6 +145,14 @@
     <form method="dialog" class="actions">
       <button type="submit" value="keep" class="secondary" autofocus>Keep draft</button>
       <button type="submit" value="cancel">Confirm cancellation</button>
+    </form>
+  </dialog>
+  <dialog id="batch-early-confirm" aria-labelledby="batch-early-title">
+    <h2 id="batch-early-title">Publish before the scheduled time?</h2>
+    <p id="batch-early-detail" class="small"></p>
+    <form id="batch-early-form" method="dialog" class="actions">
+      <button value="keep" class="secondary" autofocus>Keep schedule</button>
+      <button value="publish">Confirm early publish</button>
     </form>
   </dialog>
   <dialog id="batch-cancel-confirm" aria-labelledby="batch-cancel-title">
