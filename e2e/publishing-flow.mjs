@@ -911,11 +911,12 @@ try {
   assert.match(firstPresence.instance, /^[0-9a-f-]{36}$/);
   assert.ok(firstPresence.started_at.endsWith("Z") && Number.isFinite(Date.parse(firstPresence.started_at)));
   assert.ok(Number.isSafeInteger(firstPresence.pending_count) && firstPresence.pending_count >= 0);
-  await panel.bringToFront();
   cancellationThreadUnread = true;
   const beforeClose = presenceEvents.length;
-  await panel.reload();
+  // Keep the fixture page alive while we observe the request initiated by pagehide.
+  await panel.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide")));
   assert.equal((await waitForPresence("queue-offline", beforeClose)).reason, "panel_closed");
+  await panel.reload();
 
   const beforeFailedOnline = presenceEvents.length;
   failPresence = true;
