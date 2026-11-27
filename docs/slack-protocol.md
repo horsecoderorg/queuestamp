@@ -76,7 +76,7 @@ For a single post, put `Post` on the first line and the draft below it. For a re
 
 ## Read a receipt
 
-QueueStamp writes plain text with `chat.postMessage` as the connected publishing Slack user. Match the receipt’s `thread_ts` to the source message’s `ts`, then read `args.id` from that source. Check all known copies of an approval. The extension checks the Slack `user` against the configured publishing member ID and verifies that publication permalinks belong to the configured X account.
+QueueStamp writes plain text with `chat.postMessage` as the connected publishing Slack user. Match the receipt’s `thread_ts` to the source message’s `ts`, then read `args.id` from that source. Check all known copies of an approval. Anyone who can post to the configured queue channel can record a final publication or cancellation receipt. The receipt header must carry the source timestamp, and the publication link must belong to the configured X account. Segment and review receipts use the connected publishing Slack user.
 
 The following examples show raw Slack message text. Some receipt prefixes retain the original **Publishing Queue** name for compatibility.
 
