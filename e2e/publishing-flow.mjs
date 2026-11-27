@@ -442,6 +442,7 @@ try {
   published.unshift({ id: "1964000000000000099", text: "Batch existing X fixture", target: "", date: new Date().toISOString() });
   const select = (text) => panel.getByRole("checkbox", { name: new RegExp(text) });
   async function assertBatch(state, processed, total, counts, timeout = 30000) {
+    await panel.locator("#batch-feedback").waitFor({ state: "hidden", timeout });
     await panel.getByText(new RegExp(`^${state} · ${processed} of ${total} processed(?: ·|$)`)).waitFor({ timeout });
     for (const [outcome, count] of Object.entries(counts)) {
       assert.equal(await panel.locator(`#batch-${outcome}`).innerText(), String(count));
