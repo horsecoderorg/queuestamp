@@ -49,6 +49,7 @@ let cancellationThreadUnread = false;
 let profileNeedsFocus = false;
 let preserveProfileNav = false;
 let blockProfile = false;
+let sessionFixture = "signed-in";
 let hiddenPublication;
 const legacyParentId = "1963000000000000002";
 const sender = "USENDER";
@@ -155,6 +156,14 @@ const server = createServer({
   }
   response.setHeader("Content-Type", "text/html; charset=UTF-8");
   const heading = '<a href="/author" data-testid="AppTabBar_Profile_Link">Profile</a>';
+  if (url.pathname === "/home") {
+    if (sessionFixture === "signed-out") {
+      response.writeHead(302, { Location: "/i/flow/login" });
+      return response.end();
+    }
+    return response.end(sessionFixture === "wrong-account" ? heading.replace("/author", "/other_account") : heading);
+  }
+  if (url.pathname === "/i/flow/login") return response.end("<main>Sign in to X</main>");
   if (url.pathname === "/author" || url.pathname === "/author/with_replies") {
     if (blockProfile) return response.end("<main>Profile is still loading</main>");
     const posts = published.filter((item) => Boolean(item.target) === url.pathname.endsWith("with_replies"))
@@ -313,14 +322,12 @@ try {
   const draft = (text) => panel.getByRole("button", { name: new RegExp(text) });
   async function clickAndOpen(label, expectedText, result, expectedId = null) {
     const [tab] = await Promise.all([
-      context.waitForEvent("page"), panel.getByRole("button", { name: label, exact: true }).click(),
+      context.waitForEvent("page", { predicate: async (page) => {
+        return page.waitForURL((url) => url.origin === "https://x.com" && url.pathname === "/intent/post",
+          { waitUntil: "commit", timeout: 20000 }).then(() => true, () => false);
+      } }),
+      panel.getByRole("button", { name: label, exact: true }).click(),
     ]);
-    await tab.waitForURL((url) => url.origin === "https://x.com" && url.pathname === "/intent/post", {
-      waitUntil: "commit",
-    }).catch((error) => {
-      console.error("Opened tab URL:", tab.url(), "X requests:", compose.length);
-      throw error;
-    });
     await panel.getByText(result, { exact: false }).waitFor({ timeout: 65000 }).catch(async (error) => {
       console.error('Panel notice and error:', await panel.locator('#notice, #error').allTextContents());
       console.error(await tab.evaluate(() => {const b=document.querySelector('button'); const r=b.getBoundingClientRect(); return {text:document.querySelector('[contenteditable]').innerText, label:b.innerText, visible:b.checkVisibility(),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML,profile:document.querySelector('a').href};}));
@@ -334,6 +341,28 @@ try {
   }
   await panel.getByRole("button", { name: "Load queue" }).click();
   await draft("Original draft fixture").click();
+  const checkSignIn = panel.getByRole("button", { name: "Check X sign-in", exact: true });
+  const signInError = "Sign in to X as @author in this Chrome profile, then try again.";
+  sessionFixture = "signed-out";
+  await checkSignIn.click();
+  await panel.locator("#error").getByText(signInError).waitFor();
+  await panel.getByRole("button", { name: "Claim and publish on X" }).click();
+  await panel.locator("#error").getByText(signInError).waitFor();
+  const preflightSelection = panel.getByRole("checkbox", { name: /Original draft fixture/ });
+  await preflightSelection.check();
+  await panel.getByRole("button", { name: "Publish selected" }).click();
+  await panel.locator("#batch-feedback").getByText(signInError).waitFor();
+  assert.deepEqual(reacted, []);
+  assert.equal(compose.length, 0);
+  assert.deepEqual(slackReceipts, []);
+  await preflightSelection.uncheck();
+  sessionFixture = "wrong-account";
+  await checkSignIn.click();
+  await panel.locator("#error").getByText("X is signed in as @other_account. Switch to @author and try again.").waitFor();
+  sessionFixture = "signed-in";
+  await checkSignIn.click();
+  await panel.locator("#notice").getByText("Signed in to X as @author.").waitFor();
+  console.log("Passed: signed-out X blocks both publishing entry points before claims or composer actions.");
   await clickAndOpen("Claim and publish on X", "Original draft fixture 🏒\nSecond line", "Publication recorded in the original Slack thread.");
   assert.deepEqual(reacted, [original.ts]);
   assert.match(slackReceipts[0].text, /1964000000000000021/);
@@ -732,7 +761,7 @@ try {
   const feedback = panel.locator("#batch-feedback");
   await feedback.getByText("Starting batch. Checking access to X…").waitFor();
   await panel.evaluate(() => globalThis.refuseFixturePermission());
-  await feedback.getByText("Allow QueueStamp to access x.com before publishing.").waitFor();
+  await feedback.getByText("Allow QueueStamp to access x.com to check your account or publish.").waitFor();
   assert.equal(clicks.length, beforeTimeout);
 
   blockProfile = true;

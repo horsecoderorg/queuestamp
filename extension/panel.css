@@ -15,6 +15,7 @@ body { margin: 0; }
 main { max-width: 640px; margin: auto; padding: 18px 14px 32px; }
 header, .section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 header { align-items: flex-start; margin-bottom: 16px; }
+.header-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 h1, h2, p { margin: 0; }
 h1 { font-size: 1.38rem; letter-spacing: -.045em; }
 h2 { font-size: 1.06rem; letter-spacing: -.02em; }

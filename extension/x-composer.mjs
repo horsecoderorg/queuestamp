@@ -10,6 +10,7 @@ export async function clickComposer({ account, text, targetId = "" }, timeout = 
 
   do {
     const url = new URL(location.href);
+    if (url.origin === "https://x.com" && /^\/(?:login|i\/flow\/login)(?:\/|$)/.test(url.pathname)) return { signedOut: true };
     if (url.origin !== "https://x.com" || !["/intent/tweet", "/intent/post"].includes(url.pathname) ||
         (url.searchParams.get("in_reply_to") ?? "") !== targetId) {
       return { error: "X left the expected compose page or changed the reply target.", itemReview: url.origin === "https://x.com" && !url.pathname.startsWith("/i/flow/") && url.pathname !== "/login" };

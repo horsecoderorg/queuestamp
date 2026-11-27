@@ -29,6 +29,8 @@ QueueStamp stores setup, Slack authorization, and its latest batch report in the
 
 ## Work the queue
 
+Use **Check X sign-in** to confirm the active X account in this Chrome profile. QueueStamp checks the configured account before it claims a draft for publishing or starts a publishing batch.
+
 The [Slack publishing protocol](docs/slack-protocol.md) documents how integrations enqueue posts and replies and interpret publication, review, and cancellation receipts.
 
 - **Load queue** reads the configured Slack channel and checks indicated threads for publication receipts. Copies of a trusted `x-persona-enqueue` command with the same approved text, target, approval time, and schedule share a single row, even when they have different queue IDs. A receipt on any copy completes the whole group. Previously approved plain text drafts still use a ✅ reaction.
