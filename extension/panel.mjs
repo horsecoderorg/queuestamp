@@ -942,8 +942,8 @@ async function runBatch(mode, { publishEarly = false } = {}) {
           const previous = (await chrome.storage.local.get(pacingKey()))[pacingKey()];
           const needsReview = ({ id }) => mode === "publish" && (views.get(id)?.state === "review" || views.get(id)?.batchIssue);
           const now = Date.now();
-          const readyTimes = entries.map((entry) => entry.availableAt > now ? Infinity
-            : needsReview(entry) ? 0 : earliestBatchTime(entry, previous));
+          const readyTimes = entries.map((entry) => publishEarly && entry.availableAt > now ? Infinity
+            : needsReview(entry) ? entry.availableAt : earliestBatchTime(entry, previous));
           index = entries.findIndex((entry, position) => !needsReview(entry) && readyTimes[position] <= now);
           if (index < 0) index = readyTimes.findIndex((time) => time <= now);
           if (index < 0) {
