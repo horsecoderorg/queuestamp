@@ -211,10 +211,12 @@ const server = createServer({
   }
   if (url.pathname !== "/intent/tweet") return response.end();
   compose.push(url);
-  response.end(`<!doctype html><a data-testid="AppTabBar_Profile_Link">Profile</a>
-    <div role="dialog" aria-modal="true" id="composer">
+  const standalone = url.searchParams.get("text") === "Reply draft fixture";
+  response.end(`<!doctype html>${standalone
+    ? '<main id="composer"><article data-testid="tweet"><div data-testid="UserAvatar-Container-target">Target</div></article><div data-testid="UserAvatar-Container-author">Author</div>'
+    : '<a data-testid="AppTabBar_Profile_Link">Profile</a><div role="dialog" aria-modal="true" id="composer">'}
     <div data-testid="tweetTextarea_0" contenteditable="true" style="white-space:pre-wrap"></div>
-    <div id="reply-spacing"></div><button data-testid="tweetButton"></button></div>
+    <div id="reply-spacing"></div><button data-testid="tweetButton"></button>${standalone ? "</main>" : "</div>"}
     <div aria-hidden="true" id="background" hidden>
       <div data-testid="tweetTextarea_0" contenteditable="true"></div>
       <button data-testid="tweetButtonInline">Reply</button>
@@ -222,7 +224,8 @@ const server = createServer({
     const url = new URL(location.href);
     const text = url.searchParams.get('text');
     const target = url.searchParams.get('in_reply_to');
-    document.querySelector('a').href = text.startsWith('Wrong account') ? '/other_account' : '/author';
+    const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+    if (profileLink) profileLink.href = text.startsWith('Wrong account') ? '/other_account' : '/author';
     const composer = document.querySelector('#composer');
     const button = composer.querySelector('button');
     composer.querySelector('[contenteditable]').textContent = text + ' ';
@@ -330,7 +333,7 @@ try {
     ]);
     await panel.getByText(result, { exact: false }).waitFor({ timeout: 65000 }).catch(async (error) => {
       console.error('Panel notice and error:', await panel.locator('#notice, #error').allTextContents());
-      console.error(await tab.evaluate(() => {const b=document.querySelector('button'); const r=b.getBoundingClientRect(); return {text:document.querySelector('[contenteditable]').innerText, label:b.innerText, visible:b.checkVisibility(),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML,profile:document.querySelector('a').href};}));
+      console.error(await tab.evaluate(() => {const b=document.querySelector('button'); const r=b.getBoundingClientRect(); return {text:document.querySelector('[contenteditable]').innerText, label:b.innerText, visible:b.checkVisibility(),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML,profile:document.querySelector('a')?.href};}));
       console.error('Captured clicks:', clicks);
       throw error;
     });
