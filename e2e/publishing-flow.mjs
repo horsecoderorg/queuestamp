@@ -342,7 +342,14 @@ try {
     });
     if (!tab.isClosed()) await tab.waitForEvent("close", { timeout: 5000 });
   }
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.getByRole("button", { name: "Refresh queue" }).waitFor();
+  assert.deepEqual(presenceEvents, []);
+  assert.deepEqual(compose, []);
+  assert.deepEqual(reacted, []);
+  await draft("Original draft fixture").click();
+  assert.equal(await panel.getByRole("heading", { name: "Review post" }).evaluate((title) => title === document.activeElement), true);
+  await panel.getByRole("button", { name: "Close review" }).click();
+  assert.equal(await draft("Original draft fixture").evaluate((button) => button === document.activeElement), true);
   await draft("Original draft fixture").click();
   const checkSignIn = panel.getByRole("button", { name: "Check X sign-in", exact: true });
   const signInError = "Sign in to X as @author in this Chrome profile, then try again.";
@@ -365,6 +372,7 @@ try {
   sessionFixture = "signed-in";
   await checkSignIn.click();
   await panel.locator("#notice").getByText("Signed in to X as @author.").waitFor();
+  await panel.locator("#x-status").getByText("Last verified @author", { exact: true }).waitFor();
   console.log("Passed: signed-out X blocks both publishing entry points before claims or composer actions.");
   const unrelatedTab = await context.newPage();
   await clickAndOpen("Claim and publish on X", "Original draft fixture 🏒\nSecond line", "Publication recorded in the original Slack thread.");
@@ -423,7 +431,7 @@ try {
     selfThread.ts, selfThread.ts, selfThread.ts, manual.ts, wrongTarget.ts]);
   assert.match(slackReceipts.at(-1).text, /^unconfirmed reply_parent_unconfirmed/);
   await panel.reload();
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.locator("#load").click();
   await draft("Wrong published parent fixture").waitFor();
   for (const completed of ["Original draft fixture", "Reply draft fixture", "Self thread root fixture"]) {
     assert.equal(await draft(completed).count(), 0);
@@ -497,7 +505,7 @@ try {
   assert.equal(slackReceipts.length, receiptsBeforeFuture);
   await panel.reload();
   await assertBatch("Batch interrupted", 0, 1, { success: 0, waiting: 1 });
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.locator("#load").click();
   await select("Future draft fixture").waitFor();
 
   await select("Stop during wait fixture").check();
@@ -516,7 +524,7 @@ try {
   await assertBatch("Batch interrupted", 0, 1, { success: 0, waiting: 1 });
   const afterClaim = makeMessage("after-claim", "1763630000.000029", "Post after foreign claim fixture");
   messages.push(afterClaim);
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.locator("#load").click();
   await select("Claimed on another device fixture").check();
   await select("Post after foreign claim fixture").check();
   await panel.getByRole("button", { name: "Publish selected" }).click();
@@ -553,10 +561,10 @@ try {
   assert.equal(await draft("Post after Slack write failure fixture").count(), 0);
   assert.equal(slackReceipts.some((receipt) => receipt.thread_ts === receiptBlocked.ts), false);
   await panel.reload();
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.locator("#load").click();
   await draft("X found and Slack receipt blocked fixture").click();
   await panel.getByRole("button", { name: "Check Slack thread" }).click();
-  await panel.getByText("Slack · Receipt unconfirmed", { exact: true }).waitFor();
+  await panel.locator("#draft-state").getByText("Slack · Receipt unconfirmed", { exact: true }).waitFor();
   assert.equal(await panel.getByRole("link", { name: "View published post" }).getAttribute("href"), blockedLink);
   assert.equal(await panel.getByRole("button", { name: "Publish on X", exact: true }).isVisible(), false);
   console.log("Passed: queue age and independent X evidence when Slack writeback is unconfirmed.");
@@ -599,7 +607,7 @@ try {
   assert.equal(await panel.getByRole("link", { name: "View possible match on X" }).getAttribute("href"), "https://x.com/author/status/1964000000000000097");
   await panel.reload();
   await assertBatch("Batch complete", 6, 6, { success: 1, review: 2, failed: 1, canceled: 2 });
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.locator("#load").click();
   await failedRow.getByRole("button", { name: "Open draft" }).click();
   assert.equal(await panel.locator("#draft-text").innerText(), "Wrong account fixture");
   await panel.getByRole("button", { name: "Refresh queue" }).click();
@@ -633,7 +641,7 @@ try {
   assert.equal(await draft(preflightText).count(), 0);
   assert.equal(clicks.length, clicksBeforeReview + 2);
   await panel.reload();
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.locator("#load").click();
   const showCanceled = panel.getByRole("checkbox", { name: "Show canceled" });
   await showCanceled.waitFor();
   assert.equal(await draft(preflightText).count(), 0);
@@ -705,7 +713,7 @@ try {
     return (await chrome.storage.local.get(key))[key];
   });
   assert.ok(lastSubmission >= clickTimes.get("New post with failed Slack receipt fixture"));
-  assert.equal(await panel.getByRole("button", { name: "Publish selected" }).isDisabled(), true);
+  assert.equal(await panel.locator("#batch-publish").isDisabled(), true);
   await panel.getByText("Use Retry selected to recheck drafts on hold.").waitFor();
   await select("New post with failed Slack receipt fixture").uncheck();
   console.log("Passed: batch reports distinguish scheduled drafts, reconciled posts, and new posts with a Slack writeback failure.");
@@ -752,7 +760,7 @@ try {
   const stalled = makeMessage("publish-again", "1763630000.000042", "Publish again after profile timeout");
   messages.push(stalled);
   await panel.getByRole("button", { name: "Refresh queue" }).click();
-  const publishSelected = panel.getByRole("button", { name: "Publish selected" });
+  const publishSelected = panel.locator("#batch-publish");
   assert.equal(await publishSelected.isDisabled(), true);
   await panel.getByText("Check the boxes beside the drafts you want to publish.").waitFor();
   await select("Publish again after profile timeout").check();
@@ -884,7 +892,7 @@ try {
   assert.equal(await batchCount.innerText(), "0 selected");
   assert.equal(await checkedChoices.count(), 0);
   assert.equal(await clearSelection.isDisabled(), true);
-  assert.equal(await panel.getByRole("button", { name: "Publish selected", exact: true }).isDisabled(), true);
+  assert.equal(await panel.locator("#batch-publish").isDisabled(), true);
   assert.deepEqual({ clicks: clicks.length, tabs: compose.length, claims: reacted.length, receipts: slackReceipts.length }, beforeBulk);
   console.log("Passed: bulk selection covers eligible rows, replaces the selection with scheduled drafts, and clears checks without X or Slack writes.");
 
@@ -938,7 +946,7 @@ try {
   slackReceipts.push({ thread_ts: rememberedCancel.ts, ts: "1763630010.000101", user: publisher,
     text: `Canceled in Publishing Queue · ${rememberedCancel.ts}\nCanceled queue item remember-canceled.\nReason: Canceled for testing.` });
   const beforeInitialPresence = presenceEvents.length;
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.locator("#load").click();
   const canceledFilter = panel.getByRole("checkbox", { name: "Show canceled" });
   await canceledFilter.waitFor();
   assert.equal(await select("Remember a canceled approval").count(), 0);
@@ -961,7 +969,7 @@ try {
 
   const beforeFailedOnline = presenceEvents.length;
   failPresence = true;
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.locator("#load").click();
   const failedOnline = await waitForPresence("queue-online", beforeFailedOnline);
   await panel.locator("#presence-status").getByText(/Slack presence could not be updated/).waitFor();
   assert.equal(failedOnline.instance, firstPresence.instance);
@@ -990,7 +998,7 @@ try {
     not_before: new Date(dueAt).toISOString(),
   });
   messages.push(scheduledToPublish);
-  await panel.getByRole("button", { name: "Load queue" }).click();
+  await panel.locator("#load").click();
   await select(scheduledText).check();
   await panel.getByRole("button", { name: "Publish selected", exact: true }).click();
   await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor({ timeout: 5000 });
@@ -1000,6 +1008,40 @@ try {
   assert.ok(clickTimes.get(scheduledText) >= dueAt);
   assert.equal(slackReceipts.filter(({ thread_ts }) => thread_ts === scheduledToPublish.ts).length, 1);
   console.log("Passed: a batch with only a future draft waits for its start, then publishes it once.");
+
+  const queueReady = "Publish the current queue fixture";
+  const queueScheduled = "Publish the scheduled queue fixture";
+  const queueLate = "Arrived after queue confirmation opened";
+  const readyDraft = makeMessage("queue-all-ready", "1763630000.000060", queueReady);
+  const queueDueAt = Date.now() + 8000;
+  const scheduledDraft = makeMessage("queue-all-scheduled", "1763630000.000061", queueScheduled, {
+    not_before: new Date(queueDueAt).toISOString(),
+  });
+  const futureApprovalDraft = makeMessage("queue-all-future", "1763630000.000062", "Approval due tomorrow", {
+    approved_at: new Date(Date.now() + 86400000).toISOString(),
+  });
+  const heldDraft = makeMessage("queue-all-held", "1763630000.000063", "Already claimed from another device");
+  heldDraft.reactions = structuredClone(elsewhere.reactions);
+  messages.splice(0, messages.length, readyDraft, scheduledDraft, futureApprovalDraft, heldDraft);
+  await panel.reload();
+  const beforeQueuePublish = { clicks: clicks.length, receipts: slackReceipts.length, claims: reacted.length };
+  const publishQueue = panel.getByRole("button", { name: "Publish queue", exact: true });
+  const queueConfirmation = panel.getByRole("dialog", { name: "Publish the approved queue?" });
+  await publishQueue.click();
+  await queueConfirmation.getByText(/Publish 2 approved drafts.*1 will wait/).waitFor();
+  await queueConfirmation.getByRole("button", { name: "Go back" }).click();
+  assert.equal(clicks.length, beforeQueuePublish.clicks);
+  assert.equal(slackReceipts.length, beforeQueuePublish.receipts);
+  assert.equal(reacted.length, beforeQueuePublish.claims);
+  await publishQueue.click();
+  messages.push(makeMessage("queue-all-late", "1763630000.000064", queueLate));
+  await queueConfirmation.getByRole("button", { name: "Confirm queue publishing" }).click();
+  await assertBatch("Batch complete", 2, 2, { success: 2 });
+  assert.deepEqual(clicks.slice(beforeQueuePublish.clicks), [queueReady, queueScheduled]);
+  assert.deepEqual(reacted.slice(beforeQueuePublish.claims), [readyDraft.ts, scheduledDraft.ts]);
+  assert.ok(clickTimes.get(queueScheduled) >= queueDueAt);
+  assert.deepEqual(slackReceipts.slice(beforeQueuePublish.receipts).map(({ thread_ts }) => thread_ts), [readyDraft.ts, scheduledDraft.ts]);
+  console.log("Passed: the queue loads on open, and confirmed queue publishing respects approvals, claims, schedules, and the confirmed draft list.");
 
   const beforeDisconnect = presenceEvents.length;
   await panel.getByRole("button", { name: "Settings", exact: true }).click();

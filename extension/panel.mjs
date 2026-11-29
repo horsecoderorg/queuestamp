@@ -23,12 +23,15 @@ let selected;
 let views = new Map();
 let busy = false;
 let loaded = false;
+let queueCheckedAt;
+let xSignIn;
 let showCanceled = false;
 const batchSelection = new Set();
 let batch;
 let batchReport;
 let presence;
 let presenceStopping = Promise.resolve();
+let queuePublishDrafts = [];
 
 function show(id, value) {
   const element = ui(id);
@@ -279,6 +282,7 @@ async function requestXAccess() {
 }
 
 function signInToX() {
+  xSignIn = { needsCheck: true };
   const account = settings.account ? ` as @${settings.account}` : "";
   return Object.assign(new Error(`Sign in to X${account} in this Chrome profile, then try again.`), { xSignInRequired: true });
 }
@@ -299,6 +303,8 @@ async function waitForXTab(tabId, expectedPath) {
 }
 
 async function checkXSignIn() {
+  xSignIn = undefined;
+  renderConnections();
   const tab = await chrome.tabs.create({ url: "https://x.com/home", active: false });
   try {
     await waitForXTab(tab.id);
@@ -309,7 +315,11 @@ async function checkXSignIn() {
     if (settings.account && status.handle.toLowerCase() !== settings.account.toLowerCase()) {
       throw new Error(`X is signed in as @${status.handle}. Switch to @${settings.account} and try again.`);
     }
+    xSignIn = { handle: status.handle };
     return status.handle;
+  } catch (error) {
+    xSignIn = { needsCheck: true };
+    throw error;
   } finally {
     await chrome.tabs.remove(tab.id).catch(() => {});
   }
@@ -536,6 +546,10 @@ function slackState(view) {
   return labels[view.state];
 }
 
+function badgeState(view) {
+  return view.pending || view.receiptUnconfirmed || view.batchIssue ? "review" : view.state;
+}
+
 function setQueueTime(element, timestamp, now = Date.now()) {
   const date = new Date(Number(timestamp) * 1000);
   element.classList.add("queue-age");
@@ -558,6 +572,7 @@ function queueUi() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "draft-item";
+    button.dataset.draft = item.id;
     button.disabled = busy;
     button.setAttribute("aria-pressed", String(selected === item.id));
     const label = document.createElement("span");
@@ -573,14 +588,22 @@ function queueUi() {
     text.className = "excerpt";
     text.textContent = item.text;
     const state = document.createElement("span");
-    state.className = "draft-label timing";
-    state.textContent = [`Slack · ${slackState(view)}`, xEvidenceLabel(view)].filter(Boolean).join("  |  ");
-    if (view.xChecked) state.title = "No matching publication was visible during the X check.";
-    button.append(heading, text, state);
-    if (item.waitMs > 0 || item.availableAt > Date.now()) {
+    state.className = "tag";
+    state.dataset.state = badgeState(view);
+    state.textContent = `Slack · ${slackState(view)}`;
+    const evidence = document.createElement("span");
+    evidence.className = "draft-label";
+    evidence.textContent = xEvidenceLabel(view);
+    if (view.xChecked) evidence.title = "No matching publication was visible during the X check.";
+    const status = document.createElement("span");
+    status.className = "draft-evidence";
+    status.append(state);
+    if (evidence.textContent) status.append(evidence);
+    button.append(heading, text, status);
+    if (item.waitMs > 0 || item.availableAt > now) {
       const timing = document.createElement("span");
       timing.className = "draft-label timing";
-      timing.textContent = [item.availableAt > Date.now() ? new Date(item.availableAt).toLocaleString() : "",
+      timing.textContent = [item.availableAt > now ? new Date(item.availableAt).toLocaleString() : "",
         item.waitMs > 0 ? `${item.waitMs / 60000} min after previous job` : ""].filter(Boolean).join(" · ");
       button.append(timing);
     }
@@ -590,6 +613,7 @@ function queueUi() {
       show("error", "");
       show("notice", "");
       render();
+      focusReview();
     });
     const selectedForBatch = document.createElement("input");
     selectedForBatch.type = "checkbox";
@@ -616,6 +640,12 @@ function current() {
   return { group, view: views.get(selected) ?? first(group) };
 }
 
+function focusReview() {
+  const title = ui("review-title");
+  title.focus({ preventScroll: true });
+  title.scrollIntoView({ block: "nearest" });
+}
+
 function reviewUi() {
   const item = current();
   ui("review").hidden = !item;
@@ -626,6 +656,7 @@ function reviewUi() {
   const canSave = Boolean(view.signature) && ["claimed", "review"].includes(view.state) && !view.pending;
   const canceled = view.state === "canceled";
   ui("draft-state").textContent = `Slack · ${slackState(view)}`;
+  ui("draft-state").dataset.state = badgeState(view);
   show("draft-x-state", xEvidenceLabel(view));
   setQueueTime(ui("draft-age"), item.group[0].draft.ts);
   ui("review-title").textContent = view.total > 1
@@ -668,22 +699,43 @@ function reviewUi() {
   show("draft-hint", hint);
 }
 
-function render() {
+function renderConnections() {
   ui("connection").textContent = usable() ? `Connected to ${session.teamName}` : "Connect Slack to load your queue.";
+  ui("slack-service").dataset.status = usable() ? "ready" : "attention";
+  ui("x-service").dataset.status = xSignIn?.handle ? "ready" : xSignIn?.needsCheck ? "attention" : "";
+  ui("x-status").textContent = xSignIn?.handle ? `Last verified @${xSignIn.handle}`
+    : xSignIn?.needsCheck ? "Sign-in needs attention" : settings.account ? `@${settings.account} · unchecked` : "Sign-in unchecked";
+}
+
+function renderQueueSummary() {
+  const active = groups.map(first).filter((item) => !["posted", "canceled"].includes((views.get(item.id) ?? item).state));
+  const scheduled = scheduledDrafts(active).length;
+  show("queue-summary", loaded ? `${active.length} active${scheduled ? ` · ${scheduled} scheduled` : ""}` : "");
+  const updated = ui("queue-updated");
+  updated.hidden = !queueCheckedAt;
+  if (queueCheckedAt) {
+    const checked = new Date(queueCheckedAt);
+    updated.dateTime = checked.toISOString();
+    updated.textContent = `Checked ${checked.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+  }
+}
+
+function render() {
+  renderConnections();
   ui("disconnect").hidden = !session;
   ui("load").textContent = loaded ? "Refresh queue" : "Load queue";
   ui("canceled-filter").hidden = !groups.some(([{ draft }]) => views.get(draft.id)?.state === "canceled");
   ui("show-canceled").checked = showCanceled;
   ui("show-canceled").disabled = busy;
   queueUi();
+  renderQueueSummary();
   reviewUi();
   renderBatchReport(batchReport, (id) => {
     selected = id;
     ui("receipt").reset();
     ui("published-link").value = views.get(id)?.matchedX ?? "";
     render();
-    ui("review-title").focus({ preventScroll: true });
-    ui("review-title").scrollIntoView({ block: "nearest" });
+    focusReview();
   }, ({ id, status }) => ["review", "failed", "scheduled", "waiting"].includes(status) &&
     groups.some(([{ draft }]) => draft.id === id));
   const count = ui("drafts").children.length;
@@ -706,6 +758,16 @@ function selectableDrafts() {
 
 function scheduledDrafts(drafts, now = Date.now()) {
   return drafts.filter((item) => item.availableAt > now);
+}
+
+function queuePublishEntries(now = Date.now()) {
+  return selectableDrafts().filter((entry) => {
+    const view = views.get(entry.id) ?? entry;
+    return ["unchecked", "ready", "scheduled"].includes(view.state) && view.waitMs !== null &&
+      !view.pending && !view.batchIssue && !view.receiptUnconfirmed &&
+      (entry.approvedAt === undefined || entry.approvedAt <= now) &&
+      (entry.expiresAt === null || entry.expiresAt >= now);
+  });
 }
 
 function setBatchSelection(drafts) {
@@ -739,6 +801,11 @@ function renderBatchActions() {
   const retryCount = batchEntries("retry", drafts).length;
   const now = Date.now();
   const scheduled = scheduledDrafts(drafts, now);
+  const canPublishQueue = count === 0 && queuePublishEntries(now).length > 0;
+  ui("queue-publish").hidden = !canPublishQueue;
+  ui("queue-publish").disabled = busy;
+  ui("batch-publish").hidden = canPublishQueue;
+  ui("batch-utilities").hidden = count === 0;
   ui("batch-select-all").disabled = busy || drafts.every(({ id }) => batchSelection.has(id));
   ui("batch-select-scheduled").disabled = busy || scheduled.length === 0 ||
     (count === scheduled.length && scheduled.every(({ id }) => batchSelection.has(id)));
@@ -936,9 +1003,9 @@ function summarizeBatchItem(entry, outcome, error, stopped) {
   return { status: "review", detail: view?.matchedX ? `Verified on X. ${detail}` : detail };
 }
 
-async function runBatch(mode, { publishEarly = false } = {}) {
+async function runBatch(mode, { publishEarly = false, drafts = batchEntries(mode) } = {}) {
   const now = Date.now();
-  const entries = batchEntries(mode).map((entry) => publishEarly && canPublishEarly(entry, now)
+  const entries = drafts.map((entry) => publishEarly && canPublishEarly(entry, now)
     ? { ...entry, availableAt: draftAvailableAt(entry, { publishEarly }), publishEarly } : entry);
   const publishes = mode === "publish" || mode === "retry";
   const controller = new AbortController();
@@ -1068,16 +1135,21 @@ ui("settings-form").addEventListener("submit", (event) => {
   void run(async () => {
     const entered = parseSettings();
     stopPresence("paused");
+    if (settings.account !== entered.account) xSignIn = undefined;
     settings = { ...entered, publisher: entered.publisher || session?.userId || "" };
     await chrome.storage.local.set({ settings });
     groups = [];
     loaded = false;
+    queueCheckedAt = undefined;
     batchSelection.clear();
     views = new Map();
     selected = undefined;
     await reloadBatchReport();
     show("notice", "Settings saved.");
-    if (usable()) openSettings(false);
+    if (usable()) {
+      openSettings(false);
+      await refreshQueue();
+    }
   });
 });
 ui("connect").addEventListener("click", () => void run(async () => {
@@ -1087,18 +1159,20 @@ ui("connect").addEventListener("click", () => void run(async () => {
     throw new Error("Sign in with the configured publishing Slack account.");
   }
   stopPresence("disconnected");
+  if (settings.account !== entered.account) xSignIn = undefined;
   settings = { ...entered, publisher: authorized.userId };
   session = authorized;
   await chrome.storage.local.set({ settings, session });
   groups = [];
   loaded = false;
+  queueCheckedAt = undefined;
   batchSelection.clear();
   views = new Map();
   selected = undefined;
   await reloadBatchReport();
   fillSettings();
   openSettings(false);
-  show("notice", "Slack connected.");
+  await refreshQueue();
 }));
 ui("disconnect").addEventListener("click", () => void run(async () => {
   stopPresence("disconnected");
@@ -1106,6 +1180,7 @@ ui("disconnect").addEventListener("click", () => void run(async () => {
   session = undefined;
   groups = [];
   loaded = false;
+  queueCheckedAt = undefined;
   batchSelection.clear();
   views.clear();
   selected = undefined;
@@ -1120,13 +1195,14 @@ ui("copy-manifest").addEventListener("click", () => void run(async () => {
   await navigator.clipboard.writeText(JSON.stringify(slackManifest(), null, 2));
   show("notice", "Slack manifest copied.");
 }));
-ui("load").addEventListener("click", () => void run(async () => {
-  const history = await loadQueue(api, settings, { includeScheduled: true });
-  const keys = history.flatMap((group) => group.flatMap(({ draft }) => [completionKey(draft), cancellationKey(draft)]));
-  const cached = await chrome.storage.local.get(keys);
-  const unchecked = history.filter((group) => !group.some(({ draft }) => cached[completionKey(draft)]));
-  if (unchecked.length) show("notice", "Checking Slack threads for drafts and receipts…");
+async function refreshQueue({ announce = false } = {}) {
+  show("notice", "Checking Slack for drafts and receipts…");
+  let history, cached, unchecked;
   try {
+    history = await loadQueue(api, settings, { includeScheduled: true });
+    const keys = history.flatMap((group) => group.flatMap(({ draft }) => [completionKey(draft), cancellationKey(draft)]));
+    cached = await chrome.storage.local.get(keys);
+    unchecked = history.filter((group) => !group.some(({ draft }) => cached[completionKey(draft)]));
     views = await queueStates(api, settings, unchecked);
   } finally {
     show("notice", "");
@@ -1155,6 +1231,7 @@ ui("load").addEventListener("click", () => void run(async () => {
   selected = undefined;
   ui("receipt").reset();
   await reloadBatchReport();
+  queueCheckedAt = Date.now();
   const blocked = [...views.values()].filter((view) => view.state === "slackUnread").length;
   if (blocked) {
     show("notice", `Queue loaded. Slack checks are incomplete for ${blocked} ${blocked === 1 ? "draft" : "drafts"}. Open an affected row for details.`);
@@ -1163,12 +1240,36 @@ ui("load").addEventListener("click", () => void run(async () => {
   } else if (!unchecked.length) {
     show("notice", "No active drafts found.");
   }
-  startPresence();
-}));
+  if (announce) startPresence();
+}
+ui("load").addEventListener("click", () => void run(() => refreshQueue({ announce: true })));
 ui("show-canceled").addEventListener("change", (event) => {
   showCanceled = event.target.checked;
   if (!showCanceled && current()?.view.state === "canceled") selected = undefined;
   render();
+});
+ui("close-review").addEventListener("click", () => {
+  const previous = selected;
+  selected = undefined;
+  render();
+  const row = [...ui("drafts").querySelectorAll(".draft-item")].find((button) => button.dataset.draft === previous);
+  (row ?? ui("load")).focus();
+});
+ui("queue-publish").addEventListener("click", () => {
+  queuePublishDrafts = queuePublishEntries();
+  const count = queuePublishDrafts.length;
+  if (!count) return;
+  const scheduled = scheduledDrafts(queuePublishDrafts).length;
+  const suffix = scheduled ? ` ${scheduled} will wait until their scheduled start.` : "";
+  show("queue-publish-detail", `Publish ${count} approved ${count === 1 ? "draft" : "drafts"} from this queue.${suffix} Keep QueueStamp open until the batch finishes.`);
+  ui("queue-publish-confirm").showModal();
+});
+ui("queue-publish-form").addEventListener("submit", (event) => {
+  if (event.submitter?.value !== "publish") return;
+  event.preventDefault();
+  ui("queue-publish-confirm").close();
+  const drafts = queuePublishDrafts;
+  void run(() => runBatch("publish", { drafts }));
 });
 ui("batch-select-all").addEventListener("click", () => setBatchSelection(selectableDrafts()));
 ui("batch-select-scheduled").addEventListener("click", () => setBatchSelection(scheduledDrafts(selectableDrafts())));
@@ -1350,6 +1451,7 @@ await reloadBatchReport();
 fillSettings();
 openSettings(!usable());
 render();
+if (usable()) void run(refreshQueue);
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.session && !changes.session.newValue) stopPresence("disconnected");
   const key = batchReportKey();
