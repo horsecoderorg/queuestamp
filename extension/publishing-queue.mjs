@@ -45,8 +45,7 @@ export function receiptText(timestamp, link) {
   return `Published on X · ${timestamp}\n<${link}|${link}>`;
 }
 
-export function receiptLink(message, timestamp, userId) {
-  if (message.user !== userId) return null;
+export function receiptLink(message, timestamp) {
   const prefix = `Published on X · ${timestamp}\n`;
   if (!message.text?.startsWith(prefix)) return null;
   return xLink(slackText(message.text.slice(prefix.length).split("\n", 1)[0]))?.url ?? null;

@@ -83,6 +83,38 @@ test("checks repost threads for an old published receipt", async () => {
   assert.deepEqual(await activeQueue(api, settings, [group]), []);
 });
 
+test("honors terminal receipts from other queue writers on any copy of an approval", async () => {
+  const notes = { [copy]: [
+    { ts: "1760000200.000001", user: "UCHANNELMEMBER", text: `Canceled in Publishing Queue · ${first}` },
+    {
+      ts: "1760000200.000002", user: "UCHANNELMEMBER",
+      text: `Published on X · ${copy}\nhttps://x.com/another/status/1964000000000000002`,
+    },
+  ] };
+  const { api, sent } = harness([command(first, "original"), { ...command(copy, "requeued"), reply_count: 1 }], notes);
+  const groups = await loadQueue(api, settings);
+  const [group] = groups;
+  assert.equal((await queueStates(api, settings, groups)).get("original").state, "unchecked");
+
+  notes[copy].push({
+    ts: "1760000200.000003", user: "UCHANNELMEMBER",
+    text: `Canceled in Publishing Queue · ${copy}\nCanceled queue item requeued.\nReason: Closed in Slack.`,
+  });
+  const canceled = (await queueStates(api, settings, groups)).get("original");
+  assert.equal(canceled.state, "canceled");
+  assert.equal(canceled.cancelReason, "Closed in Slack.");
+  assert.equal((await claimDraft(api, settings, group)).state, "canceled");
+  assert.deepEqual(await activeQueue(api, settings, groups), []);
+
+  notes[copy].push({
+    ts: "1760000200.000004", user: "UINTEGRATION", bot_id: "BQUEUEAPP",
+    text: `Published on X · ${copy}\n<${link1}|Published post>`,
+  });
+  assert.equal((await queueStates(api, settings, groups)).get("original").state, "posted");
+  assert.equal((await claimDraft(api, settings, group)).publishedUrl, link1);
+  assert.deepEqual(sent, []);
+});
+
 test("separates identical reply text with another target, approval, or schedule", async () => {
   const reply = {
     kind: "reply", post_url: target, target_author: "target",

@@ -130,7 +130,7 @@ function matchingLink(value, account) {
 }
 
 function publicationReceipt(comment, ts, settings, legacy) {
-  return legacy?.publishedUrl ?? matchingLink(receiptLink(comment, ts, settings.publisher), settings.account)?.url;
+  return legacy?.publishedUrl ?? matchingLink(receiptLink(comment, ts), settings.account)?.url;
 }
 
 export async function queueStates(api, settings, groups) {
@@ -205,7 +205,7 @@ async function readThreadEvidence(api, settings, group, { preview = false } = {}
     for await (const comment of replies) {
       if (comment.ts === source.draft.ts) continue;
       const [header, body, reason] = slackText(comment.text ?? "").split("\n");
-      if (comment.user === settings.publisher && header === cancelHeader(source.draft.ts)) {
+      if (header === cancelHeader(source.draft.ts)) {
         canceled = true;
         if (reason?.startsWith("Reason: ")) cancelReason = reason.slice("Reason: ".length);
         continue;
