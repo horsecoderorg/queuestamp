@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test",
-    "test:browser": "node e2e/publishing-flow.mjs",
+    "test:browser": "node e2e/x-composer.mjs && node e2e/publishing-flow.mjs",
     "package": "node scripts/package.mjs"
   },
   "devDependencies": {
