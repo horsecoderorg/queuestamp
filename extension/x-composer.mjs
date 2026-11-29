@@ -21,10 +21,10 @@ export async function clickComposer({ account, text, targetId = "" }, timeout = 
     const editors = [...document.querySelectorAll('[role="dialog"] [data-testid="tweetTextarea_0"][contenteditable="true"]')]
       .filter(visible);
     if (!profile) {
-      error = "X did not expose the signed-in profile. Check the X tab before trying again.";
+      error = "X did not expose the signed-in profile. Check your account in X before trying again.";
       itemReview = false;
     } else if (editors.length !== 1) {
-      error = "X did not show a single active composer. Check the X tab before trying again.";
+      error = "X did not show a single active composer. Open the draft in X to review it.";
       itemReview = true;
     } else {
       itemReview = true;
@@ -33,16 +33,16 @@ export async function clickComposer({ account, text, targetId = "" }, timeout = 
       const buttons = [...dialog.querySelectorAll('button[data-testid="tweetButton"]')].filter(visible);
       const button = buttons.length === 1 ? buttons[0] : null;
       if (editor.innerText !== text && editor.innerText !== `${text} `) {
-        error = "The X composer text differs from the Slack draft. Review the X tab.";
+        error = "The X composer text differs from the Slack draft. Open the draft in X to review it.";
       } else if (button?.innerText.trim() !== label || button.disabled || button.getAttribute("aria-disabled") === "true") {
-        error = `The X composer is open, but its ${label} button is unavailable. Check the X tab.`;
+        error = `The X ${label} button was unavailable. Open the draft in X to review it.`;
       } else {
         const { x, y, width, height } = button.getBoundingClientRect();
         if (button.contains(document.elementFromPoint(x + width / 2, y + height / 2))) {
           button.click();
           return { clicked: true };
         }
-        error = `The X composer is open, but its ${label} button is covered or offscreen. Check the X tab.`;
+        error = `The X ${label} button was covered or offscreen. Open the draft in X to review it.`;
         if (scrolledButton !== button) {
           scrolledButton = button;
           button.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });

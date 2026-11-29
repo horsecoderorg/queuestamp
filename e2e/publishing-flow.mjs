@@ -321,20 +321,23 @@ try {
       console.error("Opened tab URL:", tab.url(), "X requests:", compose.length);
       throw error;
     });
-    await panel.getByText(result, { exact: false }).waitFor({ timeout: 65000 }).catch(async (error) => {
-      console.error('Panel notice and error:', await panel.locator('#notice, #error').allTextContents());
-      console.error(await tab.evaluate(() => {const b=document.querySelector('button'); const r=b.getBoundingClientRect(); return {text:document.querySelector('[contenteditable]').innerText, label:b.innerText, visible:b.checkVisibility(),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML,profile:document.querySelector('a').href};}));
-      console.error('Captured clicks:', clicks);
-      throw error;
-    });
     const url = new URL(tab.url());
     assert.equal(url.searchParams.get("text"), expectedText);
     assert.equal(url.searchParams.get("in_reply_to"), expectedId);
-    await tab.close();
+    await panel.getByText(result, { exact: false }).waitFor({ timeout: 65000 }).catch(async (error) => {
+      console.error('Panel notice and error:', await panel.locator('#notice, #error').allTextContents());
+      if (!tab.isClosed()) console.error(await tab.evaluate(() => {const b=document.querySelector('button'); const r=b.getBoundingClientRect(); return {text:document.querySelector('[contenteditable]').innerText, label:b.innerText, visible:b.checkVisibility(),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML,profile:document.querySelector('a')?.href};}));
+      console.error('Captured clicks:', clicks);
+      throw error;
+    });
+    if (!tab.isClosed()) await tab.waitForEvent("close", { timeout: 5000 });
   }
   await panel.getByRole("button", { name: "Load queue" }).click();
   await draft("Original draft fixture").click();
+  const unrelatedTab = await context.newPage();
   await clickAndOpen("Claim and publish on X", "Original draft fixture 🏒\nSecond line", "Publication recorded in the original Slack thread.");
+  assert.equal(unrelatedTab.isClosed(), false);
+  await unrelatedTab.close();
   assert.deepEqual(reacted, [original.ts]);
   assert.match(slackReceipts[0].text, /1964000000000000021/);
   await panel.getByRole("button", { name: "Refresh queue" }).click();
@@ -546,6 +549,7 @@ try {
   const report = panel.getByRole("region", { name: "Batch report" });
   const failedRow = report.getByRole("listitem").filter({ hasText: "Wrong account fixture" });
   assert.match(await failedRow.innerText(), /Failed.*Switch X to @author/s);
+  assert.deepEqual(context.pages(), [panel]);
   assert.equal(await report.getByRole("link", { name: "View on X" }).count(), 1);
   assert.match(await draft(preflightText).innerText(), /Slack · Needs review.*Reply parent unconfirmed on X/s);
   const notes = () => slackReceipts.filter((entry) => entry.thread_ts === preflight.ts);
