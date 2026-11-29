@@ -91,7 +91,7 @@ function readManifest(sourceDir) {
       `manifest.json version ${JSON.stringify(parsed.version)} must be dotted integers such as 1.15.14`,
     );
   }
-  return { version, numbers };
+  return { version, numbers, contents: parsed };
 }
 
 export function collectExtensionFiles(sourceDir) {
@@ -163,11 +163,18 @@ function listZipEntries(zipPath) {
     .filter(Boolean);
 }
 
-function writeStoreZip(zipPath, files, stage) {
+function writeStoreZip(zipPath, files, stage, manifest) {
   for (const file of files) {
     const dest = path.join(stage, file.path);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(file.fullPath, dest);
+    if (file.path === "manifest.json" && Object.hasOwn(manifest, "key")) {
+      // The Web Store signs the package, and its uploader rejects the unpacked development key.
+      const storeManifest = { ...manifest };
+      delete storeManifest.key;
+      fs.writeFileSync(dest, `${JSON.stringify(storeManifest, null, 2)}\n`);
+    } else {
+      fs.copyFileSync(file.fullPath, dest);
+    }
     fs.chmodSync(dest, 0o644);
     fs.utimesSync(dest, ZIP_ENTRY_TIME, ZIP_ENTRY_TIME);
   }
@@ -208,7 +215,7 @@ export function packageStoreZip({
   const tempDir = fs.mkdtempSync(path.join(outputDir, ".queuestamp-store-"));
   const tempZip = path.join(tempDir, path.basename(zipPath));
   try {
-    writeStoreZip(tempZip, included, path.join(tempDir, "extension"));
+    writeStoreZip(tempZip, included, path.join(tempDir, "extension"), manifest.contents);
     const files = assertStoreArchive(listZipEntries(tempZip));
     const byteSize = fs.statSync(tempZip).size;
     if (byteSize > ZIP_SIZE_BUDGET_BYTES) {

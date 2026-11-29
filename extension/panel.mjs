@@ -2,6 +2,7 @@ import { channelPattern, clientIdPattern, handlePattern, xLink } from "./publish
 import { authorizeSlack, callbackUrl, slack, slackManifest } from "./slack.mjs";
 import { cancelDraft, claimDraft, inspectGroup, loadQueue, previewGroup, queueStates, releaseAfterVerification, saveDraftReview, saveLink, saveParentReview, xDestination } from "./queue.mjs";
 import { clickComposer } from "./x-composer.mjs";
+import { inspectXSession } from "./x-session.mjs";
 import { findPublication } from "./x-verification.mjs";
 import { draftAvailableAt, earliestBatchTime, waitUntil } from "./batch.mjs";
 import { interruptBatchReport, renderBatchReport } from "./batch-report.mjs";
@@ -273,8 +274,13 @@ async function claimLocally(group, options) {
 
 async function requestXAccess() {
   if (!await chrome.permissions.request({ origins: ["https://x.com/*"] })) {
-    throw new Error("Allow QueueStamp to access x.com before publishing.");
+    throw new Error("Allow QueueStamp to access x.com to check your account or publish.");
   }
+}
+
+function signInToX() {
+  const account = settings.account ? ` as @${settings.account}` : "";
+  return Object.assign(new Error(`Sign in to X${account} in this Chrome profile, then try again.`), { xSignInRequired: true });
 }
 
 async function waitForXTab(tabId, expectedPath) {
@@ -282,12 +288,31 @@ async function waitForXTab(tabId, expectedPath) {
   do {
     const tab = await chrome.tabs.get(tabId);
     if (tab.url?.startsWith("https://x.com/")) {
-      if (expectedPath && !tab.pendingUrl && new URL(tab.url).pathname.toLowerCase() === expectedPath.toLowerCase()) return;
+      const path = new URL(tab.url).pathname;
+      if (!tab.pendingUrl && /^\/(?:login|i\/flow\/login)(?:\/|$)/.test(path)) throw signInToX();
+      if (expectedPath && !tab.pendingUrl && path.toLowerCase() === expectedPath.toLowerCase()) return;
       if (!expectedPath && tab.status === "complete") return;
     }
     await new Promise((resolve) => setTimeout(resolve, 150));
   } while (Date.now() < deadline);
   throw new Error("The X tab did not finish loading. Make sure you are signed in to X.");
+}
+
+async function checkXSignIn() {
+  const tab = await chrome.tabs.create({ url: "https://x.com/home", active: false });
+  try {
+    await waitForXTab(tab.id);
+    const [execution] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: inspectXSession });
+    const status = execution?.result;
+    if (status?.signedOut) throw signInToX();
+    if (!status?.handle) throw new Error("QueueStamp couldn’t confirm your X sign-in. Open X in this Chrome profile and try again.");
+    if (settings.account && status.handle.toLowerCase() !== settings.account.toLowerCase()) {
+      throw new Error(`X is signed in as @${status.handle}. Switch to @${settings.account} and try again.`);
+    }
+    return status.handle;
+  } finally {
+    await chrome.tabs.remove(tab.id).catch(() => {});
+  }
 }
 
 async function recordLink(group, view, link, options) {
@@ -489,9 +514,10 @@ async function submitInX(group, view, signal, onPublication, options) {
         args: [{ account: settings.account, text: view.text, targetId: view.target?.id ?? "" }, composerWaitMs],
       }).catch(() => []);
       await chrome.storage.local.set({ [pacingKey()]: Date.now() }).catch(() => {});
-      if (execution?.result?.error) {
+      if (execution?.result?.error || execution?.result?.signedOut) {
         await chrome.storage.local.remove(key);
         views.set(view.id, view);
+        if (execution.result.signedOut) throw signInToX();
         throw Object.assign(new Error(execution.result.error), { itemReview: execution.result.itemReview });
       }
       // Give X time to finish sending the submission while we verify it.
@@ -922,7 +948,11 @@ async function runBatch(mode, { publishEarly = false } = {}) {
     show("batch-feedback", mode === "cancel" ? "Starting cancellation…" : "Starting batch. Checking access to X…");
     if (mode !== "cancel") await requestXAccess();
     await withWorkspaceLock(async () => {
-      if (publishes) startPresence();
+      if (publishes) {
+        show("batch-feedback", "Checking your X sign-in…");
+        await checkXSignIn();
+        startPresence();
+      }
       const items = entries.map((entry) => {
         const title = entry.text.trim().split("\n", 1)[0];
         return { id: entry.id, title: title.length > 110 ? `${title.slice(0, 107)}…` : title, status: "waiting" };
@@ -943,8 +973,8 @@ async function runBatch(mode, { publishEarly = false } = {}) {
           const previous = (await chrome.storage.local.get(pacingKey()))[pacingKey()];
           const needsReview = ({ id }) => mode === "publish" && (views.get(id)?.state === "review" || views.get(id)?.batchIssue);
           const now = Date.now();
-          const readyTimes = entries.map((entry) => entry.availableAt > now ? Infinity
-            : needsReview(entry) ? 0 : earliestBatchTime(entry, previous));
+          const readyTimes = entries.map((entry) => publishEarly && entry.availableAt > now ? Infinity
+            : needsReview(entry) ? entry.availableAt : earliestBatchTime(entry, previous));
           index = entries.findIndex((entry, position) => !needsReview(entry) && readyTimes[position] <= now);
           if (index < 0) index = readyTimes.findIndex((time) => time <= now);
           if (index < 0) {
@@ -976,6 +1006,11 @@ async function runBatch(mode, { publishEarly = false } = {}) {
         try {
           outcome = await processBatchItem(entry, mode, controller.signal, () => { report.newPosts += 1; });
         } catch (error) {
+          if (publishes && error.xSignInRequired) {
+            const view = views.get(entry.id);
+            if (!(view?.attempted || view?.matchedX || view?.pending)) result.status = "waiting";
+            throw error;
+          }
           failure = error;
           if (!error.profileUnread) {
             const view = views.get(entry.id) ?? entry;
@@ -1018,6 +1053,16 @@ async function runBatch(mode, { publishEarly = false } = {}) {
 }
 
 ui("settings-button").addEventListener("click", () => openSettings(ui("settings").hidden));
+ui("check-x-sign-in").addEventListener("click", () => void run(async () => {
+  await requestXAccess();
+  show("notice", "Checking your X sign-in…");
+  try {
+    show("notice", `Signed in to X as @${await checkXSignIn()}.`);
+  } catch (error) {
+    show("notice", "");
+    throw error;
+  }
+}));
 ui("settings-form").addEventListener("submit", (event) => {
   event.preventDefault();
   void run(async () => {
@@ -1169,6 +1214,7 @@ ui("batch-stop").addEventListener("click", () => {
 ui("claim").addEventListener("click", () => void runPublishing(async () => {
   const before = current()?.group[0].message;
   await waitForSingleDraft(current());
+  await checkXSignIn();
   const { group } = await refreshSelection();
   if (group[0].message.ts !== before?.ts || group[0].message.text !== before?.text) {
     views.delete(selected);
@@ -1237,6 +1283,7 @@ ui("verify-canceled").addEventListener("click", () => void runPublishing(async (
 
 ui("publish").addEventListener("click", () => void runPublishing(async () => {
   await waitForSingleDraft(current());
+  await checkXSignIn();
   const { group, view: before } = await refreshSelection();
   const view = await recoverLocalClaim(await inspectGroup(api, settings, group));
   views.set(selected, view);

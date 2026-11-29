@@ -70,13 +70,13 @@ For a single post, put `Post` on the first line and the draft below it. For a re
 ## Draft identity, scheduling, and cancellation
 
 - Use a new ID and a new approval timestamp for an intentionally new draft. QueueStamp groups structured copies with the same text, normalized target, conversation ID, approval time, effective availability, expiry, and relative wait, even when the copies have different IDs. A publication or cancellation receipt on any copy applies to the group.
-- **Publish selected** processes selected drafts that are ready. Future-dated drafts stay queued when the batch ends. QueueStamp measures `wait_after_previous_minutes` from the latest final publication receipt saved by that Chrome profile. A profile without a previous final receipt applies the absolute availability time.
+- **Publish selected** waits for future-dated drafts in the selected batch while the QueueStamp panel stays open. QueueStamp measures `wait_after_previous_minutes` from the latest final publication receipt saved by that Chrome profile. A profile without a previous final receipt applies the absolute availability time.
 - Use **Cancel draft** or **Cancel selected** in the panel. A cancel closes the current approval and its remaining segments. Any existing X posts stay published and can be reconciled from **Show canceled**.
 - QueueStamp reads `x-persona-enqueue` as its structured input. Slack commands named `x-persona-cancel` or `x-persona-status` belong to older integrations. QueueStamp uses its own panel for cancellation and status.
 
 ## Read a receipt
 
-QueueStamp writes plain text with `chat.postMessage` as the connected publishing Slack user. Match the receipt’s `thread_ts` to the source message’s `ts`, then read `args.id` from that source. Check all known copies of an approval. The extension checks the Slack `user` against the configured publishing member ID and verifies that publication permalinks belong to the configured X account.
+QueueStamp writes plain text with `chat.postMessage` as the connected publishing Slack user. Match the receipt’s `thread_ts` to the source message’s `ts`, then read `args.id` from that source. Check all known copies of an approval. Anyone who can post to the configured queue channel can record a final publication or cancellation receipt. The receipt header must carry the source timestamp, and the publication link must belong to the configured X account. Segment and review receipts use the connected publishing Slack user.
 
 The following examples show raw Slack message text. Some receipt prefixes retain the original **Publishing Queue** name for compatibility.
 
