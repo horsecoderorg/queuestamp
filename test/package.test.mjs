@@ -64,7 +64,9 @@ test("store zip omits forbidden paths and keeps manifest.json at the root", () =
   const source = tempDir();
   const output = tempDir();
   try {
-    writeFile(source, "manifest.json", JSON.stringify({ manifest_version: 3, name: "QueueStamp", version: "1.2.3" }));
+    const manifest = { manifest_version: 3, name: "QueueStamp", version: "1.2.3" };
+    const unpackedManifest = { ...manifest, key: "unpacked-public-key" };
+    writeFile(source, "manifest.json", JSON.stringify(unpackedManifest));
     writeFile(source, "panel.mjs", "export const panel = true;\n");
     writeFile(source, "latest.mjs", "export const latest = true;\n");
     writeFile(source, "contest/note.mjs", "export const note = true;\n");
@@ -83,7 +85,10 @@ test("store zip omits forbidden paths and keeps manifest.json at the root", () =
     assert.equal(path.basename(packed.zipPath), "queuestamp-chrome-1.2.3.zip");
     const names = zipFileNames(packed.zipPath);
     assert.deepEqual(names.sort(), ["contest/note.mjs", "latest.mjs", "manifest.json", "panel.mjs"]);
-    assert.equal(names.includes("manifest.json"), true);
+    const archivedManifest = spawnSync("unzip", ["-p", packed.zipPath, "manifest.json"], { encoding: "utf8" });
+    assert.equal(archivedManifest.status, 0, archivedManifest.stderr);
+    assert.deepEqual(JSON.parse(archivedManifest.stdout), manifest);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(source, "manifest.json"), "utf8")), unpackedManifest);
     for (const rel of [...forbiddenPaths, "alias.txt"]) assert.equal(names.includes(rel), false, rel);
     assert.ok(packed.excluded.some((item) => item.path === "alias.txt" && item.reason === "symlink"));
   } finally {

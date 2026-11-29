@@ -62,6 +62,8 @@ From a Git checkout, run `python3 scripts/package_extension.py`. It writes an un
 
 `npm run package` builds a store zip directly from `extension/`. `manifest.json` is at the root of the archive, and the file is written to `dist/queuestamp-chrome-<version>.zip` using the `version` in `extension/manifest.json`.
 
+The Store signs the package and assigns its own extension ID. The packager removes the unpacked development key from the ZIP. For a Store install, copy the redirect URL from QueueStamp’s settings and add it to the Slack app before connecting.
+
 1. Run `git fetch --tags`, then bump `version` in `extension/manifest.json` so it is strictly greater than the latest `v*` Git tag. `npm run package` stops until the manifest version changes.
 2. From the repository root, run `npm run package`.
 3. Open the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole), create or update the item, and upload `dist/queuestamp-chrome-<version>.zip`. Set the visibility to **Unlisted**, then submit the item.
