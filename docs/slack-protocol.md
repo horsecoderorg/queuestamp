@@ -157,7 +157,7 @@ Each message begins with a short human-readable line, followed by a fenced JSON 
 
 ### Online
 
-The first active panel for this profile and queue sends `queue-online` after it loads the queue. Once paused or stopped, a queue reload or a publishing action starts a new session.
+The first active panel for this profile and queue sends `queue-online` after an explicit **Refresh queue** or publishing action. Opening the connected panel or completing setup only reads the queue; it does not announce availability. Once paused or stopped, an explicit refresh or publishing action starts a new session.
 
 QueueStamp is online
 
@@ -180,7 +180,7 @@ QueueStamp is online
 
 ### Offline
 
-The panel that announced availability sends `queue-offline` when it stops accepting work. If another panel for the same queue has already loaded, it can then announce a new session.
+The panel that announced availability sends `queue-offline` when it stops accepting work. Another panel for the same queue that requested availability through an explicit refresh or publishing action can then announce a new session.
 
 QueueStamp is offline
 

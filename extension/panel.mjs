@@ -1461,5 +1461,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 setInterval(() => {
   const now = Date.now();
-  for (const time of document.querySelectorAll("time.queue-age")) time.textContent = queueAge(time.dataset.queuedAt, now);
+  for (const time of document.querySelectorAll("time[data-queued-at]")) time.textContent = queueAge(time.dataset.queuedAt, now);
 }, 60000);

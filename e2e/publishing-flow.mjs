@@ -343,6 +343,17 @@ try {
     if (!tab.isClosed()) await tab.waitForEvent("close", { timeout: 5000 });
   }
   await panel.getByRole("button", { name: "Refresh queue" }).waitFor();
+  const timerPanel = await context.newPage();
+  await timerPanel.clock.install();
+  await timerPanel.goto(panel.url());
+  await timerPanel.getByRole("button", { name: "Refresh queue" }).waitFor();
+  const checkedLabel = await timerPanel.locator("#queue-updated").innerText();
+  assert.match(checkedLabel, /^Checked /);
+  const initialAge = await timerPanel.locator("#drafts time").first().innerText();
+  await timerPanel.clock.fastForward(86400000);
+  assert.equal(await timerPanel.locator("#queue-updated").innerText(), checkedLabel);
+  assert.notEqual(await timerPanel.locator("#drafts time").first().innerText(), initialAge);
+  await timerPanel.close();
   assert.deepEqual(presenceEvents, []);
   assert.deepEqual(compose, []);
   assert.deepEqual(reacted, []);
