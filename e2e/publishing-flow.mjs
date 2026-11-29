@@ -464,7 +464,8 @@ try {
   await select("Batch post fixture").check();
   await select("Future draft fixture").check();
   await panel.getByRole("button", { name: "Publish selected" }).click();
-  await assertBatch("Batch complete", 3, 4, { success: 3, scheduled: 1 }, 120000);
+  await assertBatch("Batch running", 3, 4, { success: 3, waiting: 1 }, 120000);
+  await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
   assert.match(await panel.locator("#batch-status").innerText(), /4 new X posts verified$/);
   assert.deepEqual(clicks.slice(clicksBeforeVerify), ["Batch post fixture", "Batch thread root fixture",
     "Batch thread continuation fixture", "Batch reply fixture"]);
@@ -479,20 +480,20 @@ try {
   assert.equal(compose.find((url) => url.searchParams.get("text") === "Batch thread continuation fixture").searchParams.get("in_reply_to"), "1964000000000000028");
   assert.equal(await select("Batch reply fixture").count(), 0);
   assert.equal(await select("Unselected draft fixture").isChecked(), false);
+  await panel.getByRole("button", { name: "Stop batch" }).click();
+  await assertBatch("Batch stopped", 3, 4, { success: 3, waiting: 1 });
 
   const clicksBeforeFuture = clicks.length;
   const receiptsBeforeFuture = slackReceipts.length;
   await panel.getByRole("button", { name: "Publish selected" }).click();
-  await assertBatch("No drafts due", 0, 1, { success: 0, scheduled: 1 });
+  await assertBatch("Batch running", 0, 1, { success: 0, waiting: 1 });
   assert.match(await panel.locator("#batch-status").innerText(), /0 new X posts verified$/);
-  assert.match(await panel.locator("#batch-current").innerText(), /^Next draft due /);
-  await panel.getByText(/^Still queued\. Available /).waitFor();
+  await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
   assert.equal(await panel.locator("#batch-progress").evaluate((bar) => bar.value), 0);
   assert.equal(clicks.length, clicksBeforeFuture);
   assert.equal(slackReceipts.length, receiptsBeforeFuture);
   await panel.reload();
-  await assertBatch("No drafts due", 0, 1, { success: 0, scheduled: 1 });
-  await panel.getByText(/^Still queued\. Available /).waitFor();
+  await assertBatch("Batch interrupted", 0, 1, { success: 0, waiting: 1 });
   await panel.getByRole("button", { name: "Load queue" }).click();
   await select("Future draft fixture").waitFor();
 
@@ -803,7 +804,10 @@ try {
   }
   const beforeEarly = clicks.length;
   await publishSelected.click();
-  await assertBatch("No drafts due", 0, 4, { scheduled: 4, success: 0 });
+  await assertBatch("Batch running", 0, 4, { waiting: 4, success: 0 });
+  await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor();
+  await panel.getByRole("button", { name: "Stop batch" }).click();
+  await assertBatch("Batch stopped", 0, 4, { waiting: 4, success: 0 });
   assert.equal(clicks.length, beforeEarly);
   await publishNow.click();
   await panel.getByRole("button", { name: "Keep schedule", exact: true }).click();
@@ -974,6 +978,24 @@ try {
   assert.equal(await select("Remember a canceled approval").count(), 1);
   assert.equal(await select("Remember a canceled approval").isEnabled(), true);
   console.log("Passed: canceled approvals and copies stay out of the active queue during a later Slack read failure, while a new approval is selectable.");
+
+  await panel.reload();
+  const scheduledText = "Publish when the scheduled start arrives";
+  const dueAt = Date.now() + 6500;
+  const scheduledToPublish = makeMessage("scheduled-to-publish", "1763630000.000059", scheduledText, {
+    not_before: new Date(dueAt).toISOString(),
+  });
+  messages.push(scheduledToPublish);
+  await panel.getByRole("button", { name: "Load queue" }).click();
+  await select(scheduledText).check();
+  await panel.getByRole("button", { name: "Publish selected", exact: true }).click();
+  await panel.getByText(/Waiting .* for the next scheduled draft/).waitFor({ timeout: 5000 });
+  assert.equal(reacted.includes(scheduledToPublish.ts), false);
+  assert.equal(clickTimes.has(scheduledText), false);
+  await assertBatch("Batch complete", 1, 1, { success: 1 });
+  assert.ok(clickTimes.get(scheduledText) >= dueAt);
+  assert.equal(slackReceipts.filter(({ thread_ts }) => thread_ts === scheduledToPublish.ts).length, 1);
+  console.log("Passed: a batch with only a future draft waits for its start, then publishes it once.");
 
   const beforeDisconnect = presenceEvents.length;
   await panel.getByRole("button", { name: "Settings", exact: true }).click();
