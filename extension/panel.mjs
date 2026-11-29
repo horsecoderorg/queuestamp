@@ -496,34 +496,35 @@ async function submitInX(group, view, signal, onPublication, options) {
     }
 
     const tab = await chrome.tabs.create({ url: destination });
-    await waitForXTab(tab.id);
-    if (signal?.aborted) {
+    try {
+      await waitForXTab(tab.id);
+      if (signal?.aborted) return view;
+      const startedAt = Date.now();
+      const composerWaitMs = 15000;
+      // Reserve the composer window in case the panel closes while the click is pending.
+      await chrome.storage.local.set({ [key]: { digest, startedAt }, [pacingKey()]: startedAt + composerWaitMs });
+      if (signal?.aborted) {
+        await chrome.storage.local.remove(key);
+        return view;
+      }
+      const attempt = { ...view, attempted: true, startedAt };
+      views.set(view.id, attempt);
+      const [execution] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id }, func: clickComposer,
+        args: [{ account: settings.account, text: view.text, targetId: view.target?.id ?? "" }, composerWaitMs],
+      }).catch(() => []);
+      await chrome.storage.local.set({ [pacingKey()]: Date.now() }).catch(() => {});
+      if (execution?.result?.error || execution?.result?.signedOut) {
+        await chrome.storage.local.remove(key);
+        views.set(view.id, view);
+        if (execution.result.signedOut) throw signInToX();
+        throw Object.assign(new Error(execution.result.error), { itemReview: execution.result.itemReview });
+      }
+      // Give X time to finish sending the submission while we verify it.
+      return await verifyOnX(group, attempt, "", execution?.result?.clicked ? onPublication : undefined);
+    } finally {
       await chrome.tabs.remove(tab.id).catch(() => {});
-      return view;
     }
-    const startedAt = Date.now();
-    const composerWaitMs = 15000;
-    // Reserve the composer window in case the panel closes while the click is pending.
-    await chrome.storage.local.set({ [key]: { digest, startedAt }, [pacingKey()]: startedAt + composerWaitMs });
-    if (signal?.aborted) {
-      await chrome.storage.local.remove(key);
-      await chrome.tabs.remove(tab.id).catch(() => {});
-      return view;
-    }
-    const attempt = { ...view, attempted: true, startedAt };
-    views.set(view.id, attempt);
-    const [execution] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id }, func: clickComposer,
-      args: [{ account: settings.account, text: view.text, targetId: view.target?.id ?? "" }, composerWaitMs],
-    }).catch(() => []);
-    await chrome.storage.local.set({ [pacingKey()]: Date.now() }).catch(() => {});
-    if (execution?.result?.error || execution?.result?.signedOut) {
-      await chrome.storage.local.remove(key);
-      views.set(view.id, view);
-      if (execution.result.signedOut) throw signInToX();
-      throw Object.assign(new Error(execution.result.error), { itemReview: execution.result.itemReview });
-    }
-    return verifyOnX(group, attempt, "", execution?.result?.clicked ? onPublication : undefined);
   });
 }
 
