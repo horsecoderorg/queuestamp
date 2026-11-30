@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "QueueStamp",
-  "version": "1.15.20",
+  "version": "1.15.21",
   "minimum_chrome_version": "116",
   "description": "Review the Slack queue, verify X publications, and publish selected drafts in a paced batch.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1rqwWlhelmwBENcMxn9R4/3qbcTGKUiTaKjJKkNRXtz3B6jgAQFqwN80JHYfDpj3BIKCgaPGxqYECJJSMXe/yBf5eWNjOoK1tNfcV895B/hZAYUApoFMsud05yscCYJhOrlNFchPmXdOMQxr0Tr9dhoZ+zGCnDwh2ujSuEcct+sZC5yHNQmLp6aUioz3+AnrVgnjnlBPJ4xJL065EZKD/TPrAtvOagTR/CXt7ODzjFe03nWKhiL4WMmfmBjCXYOITe7MCIhS73MIUBCe6ZzGrOi2brxQWpzKpFpOTaL/lgleiO8VXUzRFrzkjHN6wLu2qFct677VmWO+cGSxhEmWGwIDAQAB",
