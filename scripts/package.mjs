@@ -187,10 +187,16 @@ export function packageStoreZip({
   outputDir,
   repoDir = null,
   skipVersionCheck = false,
+  releaseTag = null,
   tags = null,
 }) {
   const manifest = readManifest(sourceDir);
-  if (!skipVersionCheck) {
+  if (releaseTag !== null) {
+    if (skipVersionCheck) throw new Error("--release-tag cannot be combined with --skip-version-check.");
+    if (releaseTag !== `v${manifest.version}`) {
+      throw new Error(`Release tag ${releaseTag} must match manifest.json version ${manifest.version} (v${manifest.version}).`);
+    }
+  } else if (!skipVersionCheck) {
     const tagNames = tags ?? readVersionTags(repoDir ?? sourceDir);
     const latest = latestReleaseTag(tagNames);
     if (latest && compareReleaseVersions(manifest.numbers, latest.numbers) <= 0) {
@@ -236,6 +242,11 @@ function parseArgs(argv) {
     const arg = argv[index];
     if (arg === "--skip-version-check") {
       args.skipVersionCheck = true;
+    } else if (arg === "--release-tag") {
+      const value = argv[index + 1];
+      if (!value) throw new Error("--release-tag requires a tag");
+      args.releaseTag = value;
+      index += 1;
     } else if (arg === "--output-dir") {
       const value = argv[index + 1];
       if (!value) throw new Error("--output-dir requires a directory");
@@ -252,9 +263,8 @@ function main() {
   const args = parseArgs(process.argv.slice(2));
   const packed = packageStoreZip({
     sourceDir: path.join(repoRoot, "extension"),
-    outputDir: args.outputDir,
     repoDir: repoRoot,
-    skipVersionCheck: args.skipVersionCheck,
+    ...args,
   });
   if (packed.excluded.length > 0) {
     console.error(`Excluded ${packed.excluded.length} path(s) from the store zip:`);
