@@ -1,15 +1,17 @@
 import { authorizeSlack, callbackUrl, channelPattern, clientIdPattern, memberPattern, slack, slackManifest } from "./slack.mjs";
+import { createCloudStoragePanel, defaults as cloudDefaults } from "./cloud-storage/panel.mjs";
 import { createXPublishingPanel, defaults as xDefaults } from "./x-publishing/panel.mjs";
 
 const ui = (id) => document.getElementById(id);
 let session;
 const channel = {
-  settings: { clientId: "", channel: "", publisher: "", ...xDefaults },
+  settings: { clientId: "", channel: "", publisher: "", ...xDefaults, ...cloudDefaults },
   get workspaceId() { return session?.teamId; },
   busy: false,
   ui, show, usable, api, snapshotApi, saveSettings, run,
 };
 const xPublishing = createXPublishingPanel(channel);
+const cloudStorage = createCloudStoragePanel(channel);
 
 function show(id, value) {
   const element = ui(id);
@@ -81,12 +83,13 @@ function render() {
   ui("disconnect").hidden = !session;
   for (const button of ui("slack-service").querySelectorAll("button")) button.disabled = channel.busy;
   xPublishing.render();
+  cloudStorage.render();
 }
 
 async function run(action, scope = "") {
   if (channel.busy) return;
   channel.busy = true;
-  for (const id of ["error", "notice", "slack-error", "slack-notice"]) show(id, "");
+  for (const id of ["error", "notice", "slack-error", "slack-notice", "cloud-error", "cloud-notice"]) show(id, "");
   xPublishing.clearFeedback();
   render();
   try {
@@ -108,6 +111,7 @@ ui("settings-form").addEventListener("submit", (event) => {
     const entered = readSlackSettings();
     const previous = await saveSettings({ ...entered, publisher: entered.publisher || session?.userId || "" });
     xPublishing.stopPresence("paused");
+    cloudStorage.reset();
     await xPublishing.reset(previous);
     fillSettings();
     show("slack-notice", "Slack settings saved.");
@@ -125,6 +129,7 @@ ui("connect").addEventListener("click", () => void runSlack(async () => {
   }
   const previous = await saveSettings({ ...entered, publisher: authorized.userId }, authorized);
   xPublishing.stopPresence("disconnected");
+  cloudStorage.reset();
   await xPublishing.reset(previous);
   fillSettings();
   openSettings(false);
@@ -134,6 +139,7 @@ ui("disconnect").addEventListener("click", () => void runSlack(async () => {
   xPublishing.stopPresence("disconnected");
   await chrome.storage.local.remove("session");
   session = undefined;
+  cloudStorage.reset();
   await xPublishing.reset(channel.settings);
   openSettings(true);
 }));
@@ -151,6 +157,7 @@ const stored = await chrome.storage.local.get(["settings", "session"]);
 channel.settings = { ...channel.settings, ...stored.settings };
 session = stored.session;
 await xPublishing.initialize();
+await cloudStorage.initialize();
 fillSettings();
 openSettings(!usable());
 render();

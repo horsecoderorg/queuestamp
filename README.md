@@ -1,6 +1,6 @@
 # QueueStamp
 
-QueueStamp is a Chrome side panel for workflows based in a Slack channel. It connects directly to Slack through OAuth with PKCE. X publishing uses that connection to load approved drafts, publish them in the signed-in X web app at your direction, and record verified results in the original Slack threads.
+QueueStamp is a Chrome side panel for workflows based in a Slack channel. It connects directly to Slack through OAuth with PKCE. Cloud storage copies approved files from Google Drive to Dropbox. X publishing uses the Slack connection to load approved drafts, publish them in the signed-in X web app at your direction, and record verified results in the original Slack threads.
 
 ## Install and connect Slack
 
@@ -52,6 +52,35 @@ The [Slack publishing protocol](docs/slack-protocol.md) documents how integratio
 
 X prohibits scripted website automation and may suspend accounts that use it. [X automation rules](https://help.x.com/en/rules-and-policies/x-automation)
 
+## Cloud storage
+
+Send a top-level message in the configured Slack channel, using a shared link to one uploaded Google Drive file:
+
+```text
+Copy to Dropbox
+https://drive.google.com/file/d/FILE_ID/view
+```
+
+Open **Cloud storage → Load copy requests → Review copy**. Check the filename, file size, Google account, and exact Dropbox account and path. Click **Approve and copy** and keep the panel open. The copy uses the Dropbox folder’s existing access permissions. QueueStamp verifies the file’s size and content hash and records the Dropbox path in a reply on the original Slack message. Existing Dropbox items are protected from overwrite.
+
+This operation supports downloadable PDFs, images, and other uploaded files up to 150 MB. It requires access to the Drive file from the connected Google account and write access to the configured Dropbox folder. Drive folders, shortcuts, and native Google Workspace documents are outside the supported file types.
+
+If an upload or the Slack receipt was interrupted, open the same request on the Chrome profile that started it and select **Recover copy**. QueueStamp checks Dropbox for the expected contents before it attempts another upload or saves a missing Slack receipt.
+
+### Cloud storage setup
+
+1. For an unpacked install, enable the Drive API in a Google Cloud project and register a **Chrome Extension** OAuth client using the extension ID from `chrome://extensions`. Add this field to your local install’s `manifest.json`, using your own client ID, then reload the extension. If the Google project is in testing mode, add the account as a test user. Google classifies Drive read-only access as a restricted scope. [Chrome OAuth setup](https://developer.chrome.com/docs/extensions/how-to/integrate/oauth) · [Drive authorization scopes](https://developers.google.com/workspace/drive/api/guides/api-specific-auth)
+
+   ```json
+   "oauth2": {
+     "client_id": "YOUR_CLIENT_ID.apps.googleusercontent.com",
+     "scopes": ["https://www.googleapis.com/auth/drive.readonly"]
+   }
+   ```
+
+2. In the Dropbox App Console, create a scoped app with **Full Dropbox** access for use with an existing folder. Enable `account_info.read`, `files.metadata.read`, and `files.content.write`. Add the exact redirect URL shown under **Cloud settings → Cloud storage setup** and copy the Dropbox app key. [Dropbox OAuth setup](https://developers.dropbox.com/oauth-guide)
+3. In **Cloud settings**, save the Dropbox app key and an existing folder path such as `/Incoming`. Click **Connect Google Drive** and **Connect Dropbox**. The Dropbox connection expires with its access token or when Chrome restarts. Connect Dropbox again to resume.
+
 ## Verify
 
 Run `npm test` for the unit suite. The [verification guide](verification/README.md) covers the browser test and the TLA+/TLC model for a standalone post, a reply to another account, and a three-post thread.
@@ -91,3 +120,5 @@ The packager leaves out tests, source maps, dotfiles, `node_modules`, and local 
 ## Extension structure
 
 `extension/panel.mjs` owns the Slack connection, settings, and shared panel status. `extension/slack.mjs` provides channel history, thread replies, and reaction operations. The X publishing feature lives under `extension/x-publishing/` and owns draft parsing, approval and receipt rules, review controls, and browser interaction with X.
+
+The cloud storage feature lives under `extension/cloud-storage/` and keeps its copy requests, provider authorization, review, and receipts separate from X publishing.
