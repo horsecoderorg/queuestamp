@@ -1,14 +1,10 @@
-export const scopes = [
-  "channels:history", "groups:history", "reactions:read", "reactions:write", "chat:write",
-];
+import { slackText, timestampPattern } from "../slack.mjs";
+
 export const approval = "white_check_mark";
 export const holding = "hourglass_flowing_sand";
 export const saved = "rocket";
 export const saving = "memo";
-export const channelPattern = /^[CG][A-Z0-9]{8,}$/;
-export const timestampPattern = /^\d{10,12}\.\d{6}$/;
 export const handlePattern = /^[A-Za-z0-9_]{1,15}$/;
-export const clientIdPattern = /^\d{3,24}\.\d{3,24}$/;
 
 export function xLink(value) {
   if (typeof value !== "string") return null;
@@ -18,12 +14,6 @@ export function xLink(value) {
   return { handle, id, url: `https://x.com/${handle}/status/${id}` };
 }
 
-export function slackText(value) {
-  return value
-    .replace(/<(https?:\/\/[^>|\s]+)(?:\|[^>]+)?>/g, "$1")
-    .replace(/&(?:amp|lt|gt);/g, (entity) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">" })[entity]);
-}
-
 export function readDraft(message) {
   if (!timestampPattern.test(message?.ts ?? "") || typeof message.text !== "string") return null;
   const match = message.text.match(/^(Post|Reply to: ([^\n]+))\r?\n([\s\S]+)$/i);
@@ -31,14 +21,6 @@ export function readDraft(message) {
   const target = match[2] ? xLink(slackText(match[2])) : null;
   if ((match[2] && !target) || !match[3].trim()) return null;
   return { text: slackText(match[3]), target, ts: message.ts };
-}
-
-export function hasReaction(message, name) {
-  return message.reactions?.some((reaction) => reaction.name === name && reaction.count > 0) ?? false;
-}
-
-export function approvedBy(message, userId) {
-  return message.reactions?.some((reaction) => reaction.name === approval && reaction.users?.includes(userId)) ?? false;
 }
 
 export function receiptText(timestamp, link) {

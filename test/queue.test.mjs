@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { draftAvailableAt, earliestBatchTime, minimumBatchSpacingMs, waitUntil } from "../extension/batch.mjs";
-import { readMonitordDraft } from "../extension/monitord-command.mjs";
-import { activeQueue, cancelDraft, claimDraft, inspectGroup, loadQueue, previewGroup, queueStates, releaseAfterVerification, saveLink, saveParentReview, xDestination } from "../extension/queue.mjs";
+import { draftAvailableAt, earliestBatchTime, minimumBatchSpacingMs, waitUntil } from "../extension/x-publishing/batch.mjs";
+import { readMonitordDraft } from "../extension/x-publishing/monitord-command.mjs";
+import { activeQueue, cancelDraft, claimDraft, inspectGroup, loadQueue, previewGroup, queueStates, releaseAfterVerification, saveLink, saveParentReview, xDestination } from "../extension/x-publishing/queue.mjs";
 
 const settings = {
   channel: "CQUEUE0001", account: "author", publisher: "UPUBLISHER",

@@ -1,4 +1,10 @@
-import { clientIdPattern, scopes } from "./publishing-queue.mjs";
+const scopes = [
+  "channels:history", "groups:history", "reactions:read", "reactions:write", "chat:write",
+];
+export const channelPattern = /^[CG][A-Z0-9]{8,}$/;
+export const timestampPattern = /^\d{10,12}\.\d{6}$/;
+export const clientIdPattern = /^\d{3,24}\.\d{3,24}$/;
+export const memberPattern = /^[UBWA][A-Z0-9]+$/;
 
 export class SlackError extends Error {
   constructor(message, code = "") {
@@ -59,6 +65,68 @@ export async function slack(method, params = {}, token = "", read = false, { kee
   if (response.ok && result?.ok) return result;
   const code = typeof result?.error === "string" ? result.error : "transport";
   throw new SlackError(knownErrors[code] ?? "Slack couldn’t complete this request.", code);
+}
+
+export function slackText(value) {
+  return value
+    .replace(/<(https?:\/\/[^>|\s]+)(?:\|[^>]+)?>/g, "$1")
+    .replace(/&(?:amp|lt|gt);/g, (entity) => ({ "&amp;": "&", "&lt;": "<", "&gt;": ">" })[entity]);
+}
+
+export function hasReaction(message, name) {
+  return message.reactions?.some((reaction) => reaction.name === name && reaction.count > 0) ?? false;
+}
+
+export function reactedBy(message, name, member) {
+  return message.reactions?.some((reaction) => reaction.name === name && reaction.users?.includes(member));
+}
+
+export async function* channelMessages(api, channel) {
+  const seen = new Set();
+  let cursor = "";
+  let latest = "";
+  for (let page = 0; page < 15; page += 1) {
+    const result = await api("conversations.history", {
+      channel, limit: 100, ...(cursor ? { cursor } : {}), ...(latest ? { latest } : {}),
+    }, true);
+    const messages = result.messages ?? [];
+    for (const message of messages) {
+      if (seen.has(message.ts)) continue;
+      seen.add(message.ts);
+      yield message;
+    }
+    cursor = result.response_metadata?.next_cursor?.trim() ?? "";
+    if (!cursor && result.has_more && messages.length) latest = messages.at(-1).ts;
+    else if (!cursor && !result.has_more) return;
+    else if (!cursor) break;
+  }
+  throw new SlackError("Slack history could not be scanned completely. Queue actions are paused until the channel can be checked.",
+    "incomplete_history");
+}
+
+export async function* threadReplies(api, channel, ts) {
+  let cursor = "";
+  for (let page = 0; page < 6; page += 1) {
+    const result = await api("conversations.replies", {
+      channel, ts, limit: 200, ...(cursor ? { cursor } : {}),
+    }, true);
+    if (!Array.isArray(result.messages)) break;
+    yield* result.messages;
+    const next = result.response_metadata?.next_cursor?.trim() ?? "";
+    if (!next && !result.has_more) return;
+    if (!next || next === cursor) break;
+    cursor = next;
+  }
+  throw new SlackError("The Slack thread could not be checked completely. Review it in Slack before continuing.",
+    "incomplete_thread");
+}
+
+export function changeReaction(api, channel, timestamp, name, operation = "add") {
+  return api(`reactions.${operation}`, { channel, timestamp, name });
+}
+
+export function postThreadReply(api, channel, threadTs, text) {
+  return api("chat.postMessage", { channel, thread_ts: threadTs, text, unfurl_links: false, unfurl_media: false });
 }
 
 function base64url(bytes) {

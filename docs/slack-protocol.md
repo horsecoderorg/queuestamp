@@ -1,6 +1,6 @@
-# QueueStamp Slack publishing protocol
+# QueueStamp X publishing Slack protocol
 
-QueueStamp reads approved X drafts from a configured Slack channel and posts verification, review, and cancellation receipts in the original draft’s thread. Use the [Settings guide](../README.md#settings-fields) to configure the channel, publishing Slack user, and trusted integrations.
+QueueStamp’s X publishing feature reads approved drafts from a configured Slack channel and posts verification, review, and cancellation receipts in the original draft’s thread. Use the [Settings guide](../README.md#settings-fields) to configure the channel, publishing Slack user, and trusted integrations.
 
 ## Enqueue a draft
 
@@ -206,4 +206,4 @@ Presence messages are ignored by draft parsing. Approved drafts still use `x-per
 
 QueueStamp honors legacy lines only from configured **Trusted legacy receipt senders**, matched by Slack member or bot ID. A line starting with `posted` followed by a valid X URL for the configured account is a success receipt. A `posted` line without a verifiable link, or a line starting with `unconfirmed`, `failed`, or `verification blocked`, is review evidence. Older `queued position N` and `retrying` lines do not describe QueueStamp state.
 
-For implementation details, see `extension/monitord-command.mjs` for structured input, `extension/publishing-queue.mjs` for plain-text input and publication receipts, and `extension/queue.mjs` for claims, review, cancellation, and receipt recovery.
+For implementation details, see `extension/x-publishing/monitord-command.mjs` for structured input, `extension/x-publishing/publishing-queue.mjs` for plain-text input and publication receipts, and `extension/x-publishing/queue.mjs` for claims, review, cancellation, and receipt recovery.

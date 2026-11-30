@@ -1,4 +1,5 @@
-import { slackText, timestampPattern, xLink } from "./publishing-queue.mjs";
+import { slackText, timestampPattern } from "../slack.mjs";
+import { xLink } from "./publishing-queue.mjs";
 
 const footer = /\s*(?:\*Sent using\*|Sent using)\s+(?:<@[UW][A-Z0-9]+(?:\|[^>]+)?>|[A-Za-z0-9][\w .'\-]{0,63})\s*$/;
 const itemId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;

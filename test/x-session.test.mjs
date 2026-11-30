@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { inspectXSession } from "../extension/x-session.mjs";
+import { inspectXSession } from "../extension/x-publishing/x-session.mjs";
 
 function xPage(test, page, { profile, loginVisible } = {}) {
   globalThis.location = new URL(page);
