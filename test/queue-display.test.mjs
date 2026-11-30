@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { queueAge, xEvidenceLabel } from "../extension/queue-display.mjs";
+import { queueAge, xEvidenceLabel } from "../extension/x-publishing/queue-display.mjs";
 
 test("shows elapsed time from the Slack message timestamp", () => {
   const timestamp = "1763630000.250000";

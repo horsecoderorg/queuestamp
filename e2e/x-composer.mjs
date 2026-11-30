@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 
-const script = await readFile(new URL("../extension/x-composer.mjs", import.meta.url), "utf8");
+const script = await readFile(new URL("../extension/x-publishing/x-composer.mjs", import.meta.url), "utf8");
 const targetId = "1963000000000000000";
 const draft = { account: "author", text: "Fixture reply", targetId };
 const reply = `https://x.com/intent/post?in_reply_to=${targetId}`;

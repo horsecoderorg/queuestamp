@@ -1,8 +1,8 @@
+import { channelMessages, changeReaction, hasReaction, postThreadReply, reactedBy, slackText, threadReplies } from "../slack.mjs";
 import { legacyReceipt, readMonitordDraft } from "./monitord-command.mjs";
 import { draftAvailableAt } from "./batch.mjs";
 import {
-  approvedBy, hasReaction, holding, readDraft, receiptLink, receiptText, saved, saving,
-  slackText, xLink,
+  approval, holding, readDraft, receiptLink, receiptText, saved, saving, xLink,
 } from "./publishing-queue.mjs";
 
 const verified = "unlock";
@@ -16,8 +16,6 @@ const receiptReadErrors = new Set([
   "not_in_channel", "missing_scope", "invalid_cursor", "ratelimited", "transport", "internal_error", "service_unavailable",
 ]);
 
-const owns = (message, name, userId) =>
-  message.reactions?.some((reaction) => reaction.name === name && reaction.users?.includes(userId));
 const actorAllowed = (message, ids) => ids.includes(message.user) || ids.includes(message.bot_id);
 const isParent = (message) => !message.thread_ts || message.thread_ts === message.ts;
 
@@ -28,7 +26,7 @@ function asDraft(message, settings) {
     if (draft) return draft;
   }
   const draft = readDraft(message);
-  if (!draft || !approvedBy(message, settings.publisher)) return null;
+  if (!draft || !reactedBy(message, approval, settings.publisher)) return null;
   return {
     ...draft, id: `slack:${draft.ts}`, texts: [draft.text], availableAt: 0,
     expiresAt: null, waitMs: 0, conversationId: null,
@@ -62,46 +60,14 @@ function groupRequeues(groups, includeScheduled) {
 
 export async function loadQueue(api, settings, { includeScheduled = false } = {}) {
   const groups = new Map();
-  const seen = new Set();
-  let cursor = "";
-  let latest = "";
-  for (let page = 0; page < 15; page += 1) {
-    const result = await api("conversations.history", {
-      channel: settings.channel, limit: 100, ...(cursor ? { cursor } : {}), ...(latest ? { latest } : {}),
-    }, true);
-    const messages = result.messages ?? [];
-    for (const message of messages) {
-      if (seen.has(message.ts)) continue;
-      seen.add(message.ts);
-      const draft = asDraft(message, settings);
-      if (!draft) continue;
-      const group = groups.get(draft.id) ?? [];
-      group.push({ draft, message });
-      groups.set(draft.id, group);
-    }
-    cursor = result.response_metadata?.next_cursor?.trim() ?? "";
-    if (!cursor && result.has_more && messages.length) latest = messages.at(-1).ts;
-    else if (!cursor && !result.has_more) return groupRequeues(groups.values(), includeScheduled);
-    else if (!cursor) break;
+  for await (const message of channelMessages(api, settings.channel)) {
+    const draft = asDraft(message, settings);
+    if (!draft) continue;
+    const group = groups.get(draft.id) ?? [];
+    group.push({ draft, message });
+    groups.set(draft.id, group);
   }
-  throw new Error("Slack history could not be scanned completely. Claims are paused until the extension can check for reposted queue IDs.");
-}
-
-async function* thread(api, channel, ts) {
-  let cursor = "";
-  for (let page = 0; page < 6; page += 1) {
-    const result = await api("conversations.replies", {
-      channel, ts, limit: 200, ...(cursor ? { cursor } : {}),
-    }, true);
-    if (!Array.isArray(result.messages)) break;
-    yield* result.messages;
-    const next = result.response_metadata?.next_cursor?.trim() ?? "";
-    if (!next && !result.has_more) return;
-    if (!next || next === cursor) break;
-    cursor = next;
-  }
-  throw Object.assign(new Error("The Slack thread could not be checked completely. Review it in Slack before publishing."),
-    { code: "incomplete_thread" });
+  return groupRequeues(groups.values(), includeScheduled);
 }
 
 export function previewGroup(group, settings) {
@@ -115,7 +81,7 @@ export function previewGroup(group, settings) {
     text: first.draft.texts[0],
     target: first.draft.target,
     total: first.draft.texts.length,
-    state: group.some(({ message }) => owns(message, saved, settings.publisher)) ? "posted"
+    state: group.some(({ message }) => reactedBy(message, saved, settings.publisher)) ? "posted"
       : conflict ? "conflict"
       : group.some(({ message }) => hasReaction(message, holding)) ? "claimed"
       : first.draft.expiresAt !== null && first.draft.expiresAt < Date.now() ? "expired"
@@ -175,7 +141,7 @@ const cancelHeader = (ts) => `Canceled in Publishing Queue · ${ts}`;
 
 async function* previewThread(api, channel, ts, onError) {
   try {
-    yield* thread(api, channel, ts);
+    yield* threadReplies(api, channel, ts);
   } catch (error) {
     if (!receiptReadErrors.has(error.code)) throw error;
     onError(error);
@@ -201,7 +167,7 @@ async function readThreadEvidence(api, settings, group, { preview = false } = {}
         !hasReaction(message, holding) && !hasReaction(message, saving) && !hasReaction(message, saved)) continue;
     const replies = preview
       ? previewThread(api, settings.channel, source.draft.ts, (error) => { readError ??= error; })
-      : thread(api, settings.channel, source.draft.ts);
+      : threadReplies(api, settings.channel, source.draft.ts);
     for await (const comment of replies) {
       if (comment.ts === source.draft.ts) continue;
       const [header, body, reason] = slackText(comment.text ?? "").split("\n");
@@ -265,16 +231,16 @@ export async function inspectGroup(api, settings, group, options) {
   // An older extension may have claimed a copy under a different queue ID before grouping existed.
   const [existing] = activity;
   const resumable = activity.length === 1 && existing.source.draft.id !== draft.id &&
-    owns(existing.message, holding, settings.publisher);
+    reactedBy(existing.message, holding, settings.publisher);
   const workflow = resumable ? existing.source : canonical;
   const currentMessage = resumable ? existing.message : canonicalMessage;
   const otherActivity = activity.filter(({ source }) => source !== workflow);
   const duplicateClaim = otherActivity.some(({ source }) => source.draft.id !== draft.id);
-  const claimed = owns(currentMessage, holding, settings.publisher);
+  const claimed = reactedBy(currentMessage, holding, settings.publisher);
   const claimElsewhere = activity.some(({ source, message }) => hasReaction(message, holding) &&
-    (source !== workflow || !owns(message, holding, settings.publisher)));
+    (source !== workflow || !reactedBy(message, holding, settings.publisher)));
   const pending = activity.some(({ message }) => hasReaction(message, saving));
-  const needsReview = parentReview || reviewReason || duplicateClaim || ((review || otherActivity.length) && !owns(currentMessage, verified, settings.publisher));
+  const needsReview = parentReview || reviewReason || duplicateClaim || ((review || otherActivity.length) && !reactedBy(currentMessage, verified, settings.publisher));
   const state = published ? "posted" : canceled ? "canceled" : (sourceConflict || conflict) ? "conflict"
     : (hasReaction(currentMessage, saved) || (hasReaction(currentMessage, holding) && !claimed)) ? "review"
     : needsReview ? "review" : claimed ? "claimed"
@@ -290,7 +256,7 @@ export async function inspectGroup(api, settings, group, options) {
 }
 
 function react(api, settings, view, name, operation = "add") {
-  return api(`reactions.${operation}`, { channel: settings.channel, timestamp: view.ts, name });
+  return changeReaction(api, settings.channel, view.ts, name, operation);
 }
 
 export async function claimDraft(api, settings, group, options) {
@@ -324,7 +290,7 @@ async function writeThreadReceipt(api, settings, checked, action) {
   try {
     updated = await action(async (text) => {
       responseAttempted = true;
-      await api("chat.postMessage", { channel: settings.channel, thread_ts: checked.ts, text, unfurl_links: false, unfurl_media: false });
+      await postThreadReply(api, settings.channel, checked.ts, text);
     });
   } catch (error) {
     if (!responseAttempted || definitiveErrors.has(error.code)) {

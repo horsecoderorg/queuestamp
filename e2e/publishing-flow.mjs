@@ -22,7 +22,7 @@ delete manifest.optional_host_permissions;
 await writeFile(manifestPath, JSON.stringify(manifest));
 // Keep browser pacing tests short. The unit suite checks the production interval.
 const fixtureSpacingMs = 1000;
-const batchPath = join(extension, "batch.mjs");
+const batchPath = join(extension, "x-publishing", "batch.mjs");
 const batchSource = await readFile(batchPath, "utf8");
 await writeFile(batchPath, batchSource.replace(/minimumBatchSpacingMs = [^;]+;/,
   `minimumBatchSpacingMs = ${fixtureSpacingMs};`));
@@ -54,6 +54,7 @@ let hiddenPublication;
 const legacyParentId = "1963000000000000002";
 const sender = "USENDER";
 const publisher = "UPUBLISHER";
+const slackClientId = "123456.123456";
 const receipts = "UMONITORD";
 const makeMessage = (id, ts, text, options = {}) => ({
   ts, user: sender,
@@ -260,6 +261,7 @@ try {
     ],
   });
   context.setDefaultTimeout(8000);
+  let channelReads = 0;
   await context.route("https://slack.com/api/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
@@ -267,8 +269,16 @@ try {
     const params = req.method() === "GET" ? url.searchParams : new URLSearchParams(req.postData());
     const msg = messages.find((entry) => entry.ts === (params.get("timestamp") ?? params.get("ts") ?? params.get("thread_ts")));
     let result = { ok: true };
-    if (method === "conversations.history") result.messages = [...messages].reverse();
-    else if (method === "reactions.get") result.message = msg;
+    if (method === "oauth.v2.access") {
+      assert.equal(params.get("client_id"), slackClientId);
+      result.authed_user = { access_token: "fixture-token" };
+    } else if (method === "auth.test") {
+      assert.equal(req.headers().authorization, "Bearer fixture-token");
+      Object.assign(result, { user_id: publisher, team_id: "TTEST", team: "Test Workspace" });
+    } else if (method === "conversations.history") {
+      channelReads += 1;
+      result.messages = [...messages].reverse();
+    } else if (method === "reactions.get") result.message = msg;
     else if (method === "conversations.replies") {
       result.messages = [msg, ...slackReceipts.filter((entry) => entry.thread_ts === msg.ts)];
       if (msg.ts === "1763630000.000036" && incompleteThread) result.has_more = true;
@@ -300,8 +310,26 @@ try {
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
   const panel = context.pages()[0];
   await panel.goto(`chrome-extension://${new URL(worker.url()).hostname}/panel.html`);
-  await panel.evaluate(async ({ sender, receipts, publisher, legacyParentId, exactText }) => {
-    const clientId = "123456.123456";
+  await panel.getByRole("heading", { name: "X publishing" }).waitFor();
+  await panel.getByLabel("Slack app Client ID").fill(slackClientId);
+  await panel.getByLabel("Slack channel ID").fill("CQUEUE0001");
+  await panel.evaluate(() => {
+    chrome.identity.launchWebAuthFlow = async ({ url }) => {
+      const { searchParams } = new URL(url);
+      const callback = new URL(searchParams.get("redirect_uri"));
+      callback.search = new URLSearchParams({ state: searchParams.get("state"), code: "fixture-code" });
+      return callback.href;
+    };
+  });
+  await panel.getByRole("button", { name: "Connect Slack", exact: true }).click();
+  await panel.getByText("Connected to Test Workspace").waitFor();
+  await panel.getByText("Add an X account in Settings to load drafts.").waitFor();
+  assert.equal(await panel.getByRole("button", { name: "Load queue" }).isEnabled(), false);
+  assert.equal(channelReads, 0);
+  assert.equal(context.pages().length, 1);
+  console.log("Passed: Slack connects without an X account, keeps X drafts unloaded, and opens no X tab.");
+
+  await panel.evaluate(async ({ clientId, sender, receipts, publisher, legacyParentId, exactText }) => {
     const fingerprint = async (text) => {
       const signature = JSON.stringify([[text], {
         handle: "author", id: legacyParentId, url: `https://x.com/author/status/${legacyParentId}`,
@@ -319,7 +347,7 @@ try {
       "claim:TTEST:CQUEUE0001:UPUBLISHER:exact": exactDigest,
       "claim:TTEST:CQUEUE0001:UPUBLISHER:exact:submission:0": exactDigest,
     });
-  }, { sender, receipts, publisher, legacyParentId, exactText });
+  }, { clientId: slackClientId, sender, receipts, publisher, legacyParentId, exactText });
   await panel.reload();
   await panel.getByText("Connected to Test Workspace").waitFor();
   const draft = (text) => panel.getByRole("button", { name: new RegExp(text) });
