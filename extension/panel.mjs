@@ -7,7 +7,7 @@ const channel = {
   settings: { clientId: "", channel: "", publisher: "", ...xDefaults },
   get workspaceId() { return session?.teamId; },
   busy: false,
-  ui, show, usable, api, snapshotApi, run,
+  ui, show, usable, api, snapshotApi, saveSettings, run,
 };
 const xPublishing = createXPublishingPanel(channel);
 
@@ -24,21 +24,19 @@ function openSettings(open) {
 
 function fillSettings() {
   for (const input of ui("settings-form").querySelectorAll("input[name]")) {
-    const value = channel.settings[input.name];
-    input.value = Array.isArray(value) ? value.join(", ") : value;
+    input.value = channel.settings[input.name];
   }
 }
 
-function parseSettings() {
+function readSlackSettings() {
   const entries = Object.fromEntries(new FormData(ui("settings-form")));
   const channelId = entries.channel.trim();
   const clientId = entries.clientId.trim();
   const publisher = entries.publisher.trim();
   if (!clientIdPattern.test(clientId)) throw new Error("Enter the Slack app’s OAuth Client ID.");
-  if (!channelPattern.test(channelId)) throw new Error("Enter the Slack queue channel ID.");
-  const xSettings = xPublishing.readSettings(entries);
+  if (!channelPattern.test(channelId)) throw new Error("Enter the Slack channel ID.");
   if (publisher && !memberPattern.test(publisher)) throw new Error("Use a Slack member ID for the connected account.");
-  return { clientId, channel: channelId, publisher, ...xSettings };
+  return { clientId, channel: channelId, publisher };
 }
 
 function usable() {
@@ -62,79 +60,90 @@ function snapshotApi() {
   return (method, params, read, options) => slack(method, params, token, read, options);
 }
 
+async function saveSettings(changes, authorization) {
+  const previous = channel.settings;
+  const settings = { ...previous, ...changes };
+  await chrome.storage.local.set(authorization ? { settings, session: authorization } : { settings });
+  channel.settings = settings;
+  if (authorization) session = authorization;
+  return previous;
+}
+
 function render() {
   const connected = usable();
   ui("connection").textContent = connected ? `Connected to ${session.teamName}` : "Connect Slack to load your channel.";
   ui("slack-service").dataset.status = connected ? "ready" : "attention";
+  const channelLink = ui("slack-channel-link");
+  channelLink.hidden = !connected;
+  if (connected) {
+    channelLink.href = `https://app.slack.com/client/${encodeURIComponent(session.teamId)}/${encodeURIComponent(channel.settings.channel)}`;
+  }
   ui("disconnect").hidden = !session;
-  for (const button of document.querySelectorAll("#settings-button, #settings button")) button.disabled = channel.busy;
+  for (const button of ui("slack-service").querySelectorAll("button")) button.disabled = channel.busy;
   xPublishing.render();
 }
 
-async function run(action) {
+async function run(action, scope = "") {
   if (channel.busy) return;
   channel.busy = true;
-  show("error", "");
-  show("notice", "");
+  for (const id of ["error", "notice", "slack-error", "slack-notice"]) show(id, "");
   xPublishing.clearFeedback();
   render();
   try {
     await action();
   } catch (error) {
-    show("error", error.message || "Something went wrong.");
+    show(`${scope}error`, error.message || "Something went wrong.");
   } finally {
     channel.busy = false;
     render();
   }
 }
 
+const runSlack = (action) => run(action, "slack-");
+
 ui("settings-button").addEventListener("click", () => openSettings(ui("settings").hidden));
 ui("settings-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  void run(async () => {
-    const entered = parseSettings();
-    const previousSettings = channel.settings;
+  void runSlack(async () => {
+    const entered = readSlackSettings();
+    const previous = await saveSettings({ ...entered, publisher: entered.publisher || session?.userId || "" });
     xPublishing.stopPresence("paused");
-    channel.settings = { ...entered, publisher: entered.publisher || session?.userId || "" };
-    await chrome.storage.local.set({ settings: channel.settings });
-    await xPublishing.reset(previousSettings);
-    show("notice", "Settings saved.");
+    await xPublishing.reset(previous);
+    fillSettings();
+    show("slack-notice", "Slack settings saved.");
     if (usable()) {
       openSettings(false);
       await xPublishing.refresh();
     }
   });
 });
-ui("connect").addEventListener("click", () => void run(async () => {
-  const entered = parseSettings();
+ui("connect").addEventListener("click", () => void runSlack(async () => {
+  const entered = readSlackSettings();
   const authorized = await authorizeSlack(entered.clientId);
   if (entered.publisher && entered.publisher !== authorized.userId) {
     throw new Error("Sign in with the configured Slack account.");
   }
-  const previousSettings = channel.settings;
+  const previous = await saveSettings({ ...entered, publisher: authorized.userId }, authorized);
   xPublishing.stopPresence("disconnected");
-  channel.settings = { ...entered, publisher: authorized.userId };
-  session = authorized;
-  await chrome.storage.local.set({ settings: channel.settings, session });
-  await xPublishing.reset(previousSettings);
+  await xPublishing.reset(previous);
   fillSettings();
   openSettings(false);
   await xPublishing.refresh();
 }));
-ui("disconnect").addEventListener("click", () => void run(async () => {
+ui("disconnect").addEventListener("click", () => void runSlack(async () => {
   xPublishing.stopPresence("disconnected");
   await chrome.storage.local.remove("session");
   session = undefined;
   await xPublishing.reset(channel.settings);
   openSettings(true);
 }));
-ui("copy-redirect").addEventListener("click", () => void run(async () => {
+ui("copy-redirect").addEventListener("click", () => void runSlack(async () => {
   await navigator.clipboard.writeText(callbackUrl());
-  show("notice", "Redirect URL copied.");
+  show("slack-notice", "Redirect URL copied.");
 }));
-ui("copy-manifest").addEventListener("click", () => void run(async () => {
+ui("copy-manifest").addEventListener("click", () => void runSlack(async () => {
   await navigator.clipboard.writeText(JSON.stringify(slackManifest(), null, 2));
-  show("notice", "Slack manifest copied.");
+  show("slack-notice", "Slack manifest copied.");
 }));
 
 ui("redirect").textContent = callbackUrl();
