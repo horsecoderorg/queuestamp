@@ -137,6 +137,26 @@ test("archive validator rejects forbidden names and a wrapped manifest", () => {
   }
 });
 
+test("tagged packaging requires the exact manifest version and keeps version checks enabled", () => {
+  const source = tempDir();
+  const output = tempDir();
+  try {
+    writeFile(source, "manifest.json", JSON.stringify({ version: "2.3.4" }));
+    const options = { sourceDir: source, outputDir: output, tags: ["v2.3.4"] };
+    assert.throws(() => packageStoreZip({ ...options, releaseTag: "v2.3.5" }), /must match manifest.json version/);
+    assert.throws(() => packageStoreZip({ ...options, releaseTag: "v2.3.4-beta" }), /must match manifest.json version/);
+    assert.throws(
+      () => packageStoreZip({ ...options, releaseTag: "v2.3.4", skipVersionCheck: true }),
+      /cannot be combined/,
+    );
+    assert.deepEqual(fs.readdirSync(output), []);
+    assert.equal(packageStoreZip({ ...options, releaseTag: "v2.3.4" }).version, "2.3.4");
+  } finally {
+    fs.rmSync(source, { recursive: true, force: true });
+    fs.rmSync(output, { recursive: true, force: true });
+  }
+});
+
 test("version bump compares dotted tags numerically", () => {
   assert.equal(latestReleaseTag(["v1.9.0", "v1.15.2", "v1.15.13", "latest", "v1"]).tag, "v1.15.13");
   assert.ok(compareReleaseVersions("1.15.14", "1.15.13") > 0);

@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    if: github.event.created
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Test and build both ZIPs
+        run: |
+          npm test
+          npm run package -- --release-tag "$RELEASE_TAG"
+          python3 scripts/package_extension.py
+          version="${RELEASE_TAG#v}"
+          mv "dist/QueueStamp for Chrome $version.zip" "dist/queuestamp-unpacked-$version.zip"
+
+      - name: Publish GitHub release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          store="queuestamp-chrome-$version.zip"
+          unpacked="queuestamp-unpacked-$version.zip"
+          test -s "dist/$store"
+          test -s "dist/$unpacked"
+
+          tag_object=$(git rev-parse --verify "refs/tags/$RELEASE_TAG")
+          remote_tag_object=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)
+          if [[ "$tag_object" != "$remote_tag_object" ||
+                "$(git rev-parse "$tag_object^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Release tag $RELEASE_TAG does not point to the source used for the packages."
+            exit 1
+          fi
+
+          if release=$(gh release view "$RELEASE_TAG" --json isDraft,assets); then
+            if jq -e '.isDraft == false' <<< "$release" >/dev/null; then
+              if jq -e --arg store "$store" --arg unpacked "$unpacked" \
+                '.assets | any(.[]; .state == "uploaded" and .name == $store) and any(.[]; .state == "uploaded" and .name == $unpacked)' \
+                <<< "$release" >/dev/null; then
+                echo "Release $RELEASE_TAG already has both packages."
+                exit 0
+              fi
+              echo "::error::Published release $RELEASE_TAG is missing a package."
+              exit 1
+            fi
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes --title "QueueStamp $version"
+          fi
+
+          gh release upload "$RELEASE_TAG" "dist/$store#Chrome Web Store ZIP" "dist/$unpacked#Load unpacked ZIP" --clobber
+          gh release edit "$RELEASE_TAG" --verify-tag --draft=false

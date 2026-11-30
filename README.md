@@ -60,6 +60,22 @@ Run `npm test` for the unit suite. The [verification guide](verification/README.
 
 From a Git checkout, run `python3 scripts/package_extension.py`. It writes an unpacked-install ZIP and a source snapshot to `dist/`. Both are built from tracked files. The source snapshot omits Git history and local setup files. The unpacked ZIP wraps files in a `QueueStamp/` directory for **Load unpacked**. Chrome Web Store uploads use the separate zip in [Publish an unlisted Chrome Web Store item](#publish-an-unlisted-chrome-web-store-item).
 
+## Release from a version tag
+
+Bump `extension/manifest.json` and commit the version change. Push an annotated tag that matches the manifest exactly, such as `v1.15.21` for version `1.15.21`.
+
+```bash
+git tag -a v1.15.21 -m "QueueStamp 1.15.21"
+git push origin v1.15.21
+```
+
+The Release workflow tests the tagged commit and publishes a GitHub release with two packages:
+
+- `queuestamp-unpacked-<version>.zip` for **Load unpacked** in Chrome.
+- `queuestamp-chrome-<version>.zip` for upload to the Chrome Web Store Developer Dashboard.
+
+Rerun a failed workflow to finish an interrupted draft release.
+
 ## Publish an unlisted Chrome Web Store item
 
 `npm run package` builds a store zip directly from `extension/`. `manifest.json` is at the root of the archive, and the file is written to `dist/queuestamp-chrome-<version>.zip` using the `version` in `extension/manifest.json`.
