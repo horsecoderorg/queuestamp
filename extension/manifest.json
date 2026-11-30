@@ -15,7 +15,10 @@
     "https://slack.com/api/*"
   ],
   "optional_host_permissions": [
-    "https://x.com/*"
+    "https://x.com/*",
+    "https://www.googleapis.com/*",
+    "https://api.dropboxapi.com/*",
+    "https://content.dropboxapi.com/*"
   ],
   "background": {
     "service_worker": "worker.mjs",

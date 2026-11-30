@@ -162,3 +162,22 @@ dialog::backdrop { background: rgb(12 29 34 / 58%); }
     --shadow: 0 3px 15px #0002;
   }
 }
+
+#cloud-requests {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#cloud-requests li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 8px;
+}
+
+#cloud-review dd, #cloud-settings dd, #cloud-notice {
+  overflow-wrap: anywhere;
+}

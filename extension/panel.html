@@ -223,6 +223,70 @@
         </form>
       </dialog>
     </section>
+    <section id="cloud-feature" aria-labelledby="cloud-feature-title">
+      <header class="module-header feature-header">
+        <div class="module-copy">
+          <h2 id="cloud-feature-title">Cloud storage</h2>
+          <p class="connection-status">Copy shared Google Drive files to Dropbox.</p>
+        </div>
+        <button id="cloud-settings-button" class="secondary" type="button" aria-controls="cloud-settings" aria-expanded="false">Cloud settings</button>
+      </header>
+      <section id="cloud-settings" class="card" aria-labelledby="cloud-settings-title" hidden>
+        <h3 id="cloud-settings-title">Cloud storage settings</h3>
+        <form id="cloud-settings-form">
+          <label>Dropbox app key<input name="dropboxAppKey" autocomplete="off" required></label>
+          <label>Dropbox destination folder<input name="dropboxFolderPath" autocomplete="off" placeholder="/Incoming" required></label>
+          <button type="submit">Save cloud settings</button>
+        </form>
+        <dl class="settings-help">
+          <dt>Google Drive</dt>
+          <dd id="cloud-drive-status" aria-live="polite"></dd>
+          <dt>Dropbox</dt>
+          <dd id="cloud-dropbox-status" aria-live="polite"></dd>
+        </dl>
+        <div class="actions">
+          <button id="cloud-connect-drive" class="secondary" type="button">Connect Google Drive</button>
+          <button id="cloud-connect-dropbox" class="secondary" type="button">Connect Dropbox</button>
+          <button id="cloud-disconnect-dropbox" class="text-button" type="button" hidden>Disconnect Dropbox</button>
+        </div>
+        <details>
+          <summary>Cloud storage setup</summary>
+          <p>Set up a Google OAuth client for the extension and register the Dropbox redirect URL in your Dropbox app.</p>
+          <code id="cloud-dropbox-redirect"></code>
+          <p><a href="https://github.com/horsecoderorg/queuestamp#cloud-storage-setup" target="_blank" rel="noreferrer">Setup instructions</a></p>
+        </details>
+      </section>
+      <p id="cloud-notice" class="notice" role="status" hidden></p>
+      <p id="cloud-error" class="notice error" role="alert" hidden></p>
+      <div class="workspace">
+        <section class="card" aria-labelledby="cloud-queue-title">
+          <div class="section-head">
+            <h3 id="cloud-queue-title">Copy requests</h3>
+            <button id="cloud-load" class="secondary" type="button">Load copy requests</button>
+          </div>
+          <p id="cloud-empty" class="small" role="status"></p>
+          <ul id="cloud-requests" aria-label="Cloud copy requests from Slack"></ul>
+        </section>
+        <section id="cloud-review" class="card review" aria-labelledby="cloud-review-title" hidden>
+          <div class="section-head">
+            <h3 id="cloud-review-title" tabindex="-1">Review file copy</h3>
+            <button id="cloud-close-review" class="text-button" type="button">Close review</button>
+          </div>
+          <dl class="settings-help">
+            <dt>Drive file</dt>
+            <dd id="cloud-review-name"></dd>
+            <dt>Size</dt>
+            <dd id="cloud-review-size"></dd>
+            <dt>Google Drive account</dt>
+            <dd id="cloud-review-source"></dd>
+            <dt>Dropbox account and destination</dt>
+            <dd id="cloud-review-destination"></dd>
+          </dl>
+          <p class="small">The copy uses the Dropbox folder’s existing access permissions.</p>
+          <button id="cloud-copy" type="button">Approve and copy</button>
+        </section>
+      </div>
+    </section>
   </main>
 </body>
 </html>
