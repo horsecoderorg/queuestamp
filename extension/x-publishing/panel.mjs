@@ -11,7 +11,7 @@ import { queueAge, xEvidenceLabel } from "./queue-display.mjs";
 export const defaults = { account: "", senders: [], receiptSenders: [] };
 
 export function createXPublishingPanel(channel) {
-  const { ui, show, api, run } = channel;
+  const { ui, show, api, saveSettings, run } = channel;
 
   const labels = {
     unchecked: "Unchecked", ready: "Ready", claimed: "Claimed", review: "Needs review",
@@ -32,7 +32,20 @@ export function createXPublishingPanel(channel) {
   let presenceStopping = Promise.resolve();
   let queuePublishDrafts = [];
 
-  function readSettings(entries) {
+  function openSettings(open) {
+    ui("x-settings").hidden = !open;
+    ui("x-settings-button").setAttribute("aria-expanded", String(open));
+  }
+
+  function fillSettings() {
+    for (const input of ui("x-settings-form").querySelectorAll("input[name]")) {
+      const value = channel.settings[input.name];
+      input.value = Array.isArray(value) ? value.join(", ") : value;
+    }
+  }
+
+  function readSettings() {
+    const entries = Object.fromEntries(new FormData(ui("x-settings-form")));
     const handle = entries.account.trim();
     const account = handle.replace(/^@/, "");
     const split = (value) => [...new Set(value.split(/[\s,]+/).filter(Boolean))];
@@ -693,9 +706,9 @@ export function createXPublishingPanel(channel) {
     const count = ui("drafts").children.length;
     ui("empty").hidden = Boolean(count);
     ui("empty").textContent = !channel.usable() ? "Connect Slack to get started."
-      : !channel.settings.account ? "Add an X account in Settings to load drafts."
+      : !channel.settings.account ? "Add an account in X settings to load drafts."
       : loaded ? "No active drafts in Slack." : "Load your approved drafts from Slack.";
-    for (const button of document.querySelectorAll("#x-feature button, #check-x-sign-in")) button.disabled = channel.busy;
+    for (const button of ui("x-feature").querySelectorAll("button")) button.disabled = channel.busy;
     ui("load").disabled = channel.busy || !usable();
     ui("batch-report-toggle").disabled = false;
     renderBatchActions();
@@ -1072,6 +1085,19 @@ export function createXPublishingPanel(channel) {
     }
   }
 
+  ui("x-settings-button").addEventListener("click", () => openSettings(ui("x-settings").hidden));
+  ui("x-settings-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    void run(async () => {
+      const previous = await saveSettings(readSettings());
+      stopPresence("paused");
+      await reset(previous);
+      fillSettings();
+      openSettings(false);
+      show("notice", "X settings saved.");
+      await refreshQueue();
+    });
+  });
   ui("check-x-sign-in").addEventListener("click", () => void run(async () => {
     await requestXAccess();
     show("notice", "Checking your X sign-in…");
@@ -1342,6 +1368,7 @@ export function createXPublishingPanel(channel) {
   }
 
   async function initialize() {
+    fillSettings();
     const { batchReportCollapsed } = await chrome.storage.local.get("batchReportCollapsed");
     setBatchReportCollapsed(batchReportCollapsed === true);
     await reloadBatchReport();
@@ -1359,7 +1386,7 @@ export function createXPublishingPanel(channel) {
   }, 60000);
 
   return {
-    readSettings, initialize, reset, render, refresh: refreshQueue, stopPresence,
+    initialize, reset, render, refresh: refreshQueue, stopPresence,
     clearFeedback: () => show("batch-feedback", ""),
   };
 }
