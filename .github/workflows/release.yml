@@ -53,10 +53,9 @@ jobs:
           test -s "dist/$store"
           test -s "dist/$unpacked"
 
-          tag_object=$(git rev-parse --verify "refs/tags/$RELEASE_TAG")
-          remote_tag_object=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)
-          if [[ "$tag_object" != "$remote_tag_object" ||
-                "$(git rev-parse "$tag_object^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+          # Checkout can put the peeled commit directly in the local tag ref.
+          remote_commit=$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+          if [[ "$remote_commit" != "$(git rev-parse HEAD)" ]]; then
             echo "::error::Release tag $RELEASE_TAG does not point to the source used for the packages."
             exit 1
           fi
