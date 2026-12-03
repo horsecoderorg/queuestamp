@@ -702,7 +702,7 @@ export function createXPublishingPanel(channel) {
   }
 
   function canSelectDraft(view) {
-    return !["posted", "canceled", "slackUnread"].includes(view.state);
+    return !["posted", "canceled"].includes(view.state);
   }
 
   function selectableDrafts() {
@@ -735,6 +735,7 @@ export function createXPublishingPanel(channel) {
     return drafts.filter((item) => {
       if (!batchSelection.has(item.id)) return false;
       const view = views.get(item.id) ?? item;
+      if (view.state === "slackUnread") return false;
       if (mode === "verify" || mode === "cancel") return true;
       if (item.waitMs === null || ["expired", "invalidTiming", "conflict"].includes(view.state)) return false;
       return mode === "retry" || !(view.state === "review" || view.batchIssue) || Boolean(view.target);
@@ -749,6 +750,7 @@ export function createXPublishingPanel(channel) {
     ui("batch-actions").hidden = !usable() || !loaded;
     const count = batchSelection.size;
     const drafts = selectableDrafts();
+    const incompleteCount = drafts.filter(({ id }) => batchSelection.has(id) && views.get(id)?.state === "slackUnread").length;
     const publishEntries = batchEntries("publish", drafts);
     const publishCount = publishEntries.length;
     const retryCount = batchEntries("retry", drafts).length;
@@ -768,6 +770,7 @@ export function createXPublishingPanel(channel) {
     ui("batch-publish-now").disabled = channel.busy || !canStartEarly;
     ui("batch-count").textContent = `${count} selected`;
     const hint = count === 0 ? "Check the boxes beside the drafts you want to publish."
+      : incompleteCount ? `${incompleteCount} selected need a Slack check before batch actions. Open each draft or refresh the queue.`
       : canStartEarly ? "Publish now skips scheduled start times for selected drafts. Waits between drafts still apply."
       : publishCount === count ? ""
       : publishCount ? `${publishCount} of ${count} selected drafts are eligible to publish.`
