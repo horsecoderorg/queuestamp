@@ -510,6 +510,86 @@ test("passes draft text to the public X composer without changing it", () => {
   assert.equal(url.searchParams.has("in_reply_to"), false);
 });
 
+test("accepts a quote enqueue and keeps the quoted target in the queue", async () => {
+  const quoteId = "1963000000000000000";
+  const quote = {
+    kind: "quote", text: "Approved draft.", post_url: target, quote_post_id: quoteId,
+    target_author: "Target", not_before: "2025-10-09T12:00:00Z", wait_after_previous_minutes: 15,
+  };
+  const reasons = [];
+  const parsed = readMonitordDraft(command(first, "quote-1", quote), Infinity, (reason) => reasons.push(reason));
+  assert.deepEqual(reasons, []);
+  assert.equal(parsed.quoteOf, quoteId);
+  assert.equal(parsed.target.url, target);
+  assert.equal(parsed.target.handle, "target");
+  assert.equal(parsed.texts.length, 1);
+  assert.equal(parsed.waitMs, 15 * 60_000);
+  assert.equal(parsed.conversationId, null);
+
+  const plainTs = "1760000000.000004";
+  const plainReply = {
+    user: "UOTHER", ts: plainTs,
+    text: `Reply to: ${target}\nApproved draft.`,
+    reactions: [{ name: "white_check_mark", count: 1, users: [settings.publisher] }],
+  };
+  const scheduled = command("1760000000.000003", "quote-later", {
+    ...quote, not_before: "2090-01-01T00:00:00Z",
+  });
+  const { api } = harness([
+    command(first, "quote-1", quote), command(copy, "quote-copy", quote), plainReply, scheduled,
+  ]);
+  const groups = await loadQueue(api, settings, { includeScheduled: true });
+  assert.deepEqual(groups.map((group) => group.map(({ draft }) => draft.id)), [
+    ["quote-1", "quote-copy"], ["quote-later"], ["slack:" + plainTs],
+  ]);
+  const preview = previewGroup(groups[0], settings);
+  assert.equal(preview.quoteOf, quoteId);
+  assert.equal(preview.target.id, quoteId);
+  const url = new URL(xDestination(preview));
+  assert.equal(url.origin, "https://x.com");
+  assert.equal(url.pathname, "/intent/tweet");
+  assert.equal(url.searchParams.get("text"), "Approved draft.");
+  assert.equal(url.searchParams.get("url"), target);
+  assert.equal(url.searchParams.has("in_reply_to"), false);
+  assert.equal(xDestination({ ...preview, quoteOf: "1963000000000000001" }), null);
+});
+
+test("rejects quote reply-fields, quote fields on post or reply, and unknown kinds", () => {
+  const quoteId = "1963000000000000000";
+  const quote = {
+    kind: "quote", text: "Approved draft.", post_url: target, quote_post_id: quoteId, target_author: "target",
+  };
+  const cases = [
+    [{ ...quote, in_reply_to_post_id: quoteId }, "fields"],
+    [{ ...quote, conversation_id: quoteId }, "fields"],
+    [{ ...quote, mode: "manual" }, "fields"],
+    [{ ...quote, target_created_at: "2025-10-09T10:00:00Z" }, "fields"],
+    [{ ...quote, quote_post_id: "1963000000000000001" }, "target"],
+    [{ ...quote, post_url: "https://x.com/other/status/" + quoteId }, "target"],
+    [{ kind: "post", quote_post_id: quoteId }, "fields"],
+    [{
+      kind: "reply", quote_post_id: quoteId, post_url: target, target_author: "target",
+      in_reply_to_post_id: quoteId, conversation_id: quoteId,
+    }, "fields"],
+    [{ kind: "repost" }, "fields"],
+    [{ ...quote, text: "a".repeat(281) }, "text"],
+  ];
+  for (const [args, reason] of cases) {
+    const reasons = [];
+    assert.equal(readMonitordDraft(command(first, "rejected", args), Infinity, (item) => reasons.push(item)), null);
+    assert.deepEqual(reasons, [reason]);
+  }
+  const reply = readMonitordDraft(command(first, "reply", {
+    kind: "reply", post_url: target, target_author: "target",
+    in_reply_to_post_id: quoteId, conversation_id: quoteId,
+  }), Infinity);
+  assert.equal(reply.quoteOf, null);
+  assert.equal(reply.target.id, quoteId);
+  const post = readMonitordDraft(command(first, "post"), Infinity);
+  assert.equal(post.quoteOf, null);
+  assert.equal(post.target, null);
+});
+
 test("prefills the reply with a matching target and stops on an invalid target", () => {
   const text = "Exact approved reply.";
   const id = "1963000000000000000";
