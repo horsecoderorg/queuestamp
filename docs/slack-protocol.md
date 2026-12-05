@@ -11,20 +11,21 @@ The message contains a JSON object with `type: "monitor_command"`, `command: "x-
 | Argument | Rule |
 | --- | --- |
 | `id` | Required string matching `^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$`. Use a stable ID for the draft. |
-| `kind` | Required. Use `post` for an original post or thread, or `reply` for a reply. |
-| `text` or `texts` | One string in `text` or an ordered array of one to twenty strings in `texts`. Each string must be nonblank and at most 280 Unicode code points. `texts` takes precedence when supplied. A reply has exactly one body. |
+| `kind` | Required. Use `post` for an original post or thread, `reply` for a reply, or `quote` for a quote post. |
+| `text` or `texts` | One string in `text` or an ordered array of one to twenty strings in `texts`. Each string must be nonblank and at most 280 Unicode code points. `texts` takes precedence when supplied. A reply or quote has exactly one body. |
 | `approved_at` | Required ISO 8601 timestamp with a time zone, such as `Z` or `-08:00`. |
 | `not_before` | Optional absolute timestamp with a time zone. **Publish selected** requires both this timestamp and `approved_at` to have passed. An operator can explicitly confirm **Publish now** to skip this timestamp for selected drafts whose approval time has arrived. |
 | `wait_after_previous_minutes` | Optional nonnegative number. Defaults to zero. Fractional minutes are allowed when the conversion to milliseconds yields a safe integer. Invalid values appear as **Invalid wait time**. |
-| `post_url` | Required for a reply. An X or Twitter URL in the form `https://x.com/<handle>/status/<id>`. |
-| `in_reply_to_post_id` | Required for a reply. Decimal status ID that matches `post_url`. |
-| `conversation_id` | Required for a reply. Decimal conversation ID. |
-| `target_author` | Required for a reply. The handle from `post_url`, without `@`. The comparison is case-insensitive. |
-| `mode` | Optional `manual` or `auto`. Use `auto` only for replies that should expire 90 minutes after `target_created_at`. |
-| `target_created_at` | Required for an `auto` reply. ISO 8601 timestamp with a time zone. |
+| `post_url` | Required for a reply or quote. An X or Twitter URL in the form `https://x.com/<handle>/status/<id>`. |
+| `in_reply_to_post_id` | Required for a reply. Decimal status ID that matches `post_url`. Rejected on a quote. |
+| `conversation_id` | Required for a reply. Decimal conversation ID. Rejected on a quote. |
+| `target_author` | Required for a reply or quote. The handle from `post_url`, without `@`. The comparison is case-insensitive. |
+| `quote_post_id` | Required for a quote. Decimal status ID that matches the ID in `post_url`. Rejected on `post` and `reply`. |
+| `mode` | Optional `manual` or `auto` on a reply. Use `auto` only for replies that should expire 90 minutes after `target_created_at`. Rejected on a quote. |
+| `target_created_at` | Required for an `auto` reply. ISO 8601 timestamp with a time zone. Rejected on a quote. |
 | `via` | Optional `browser` or `api` for compatibility. QueueStamp publishes through Chrome. An enqueue with `via: "api"` is rejected for replies. |
 
-Omit all four reply-target fields for original posts and threads. Encode X IDs as JSON strings to preserve their digits.
+Omit all four reply-target fields for original posts and threads. A quote uses `post_url`, `quote_post_id`, and `target_author`, and it rejects `in_reply_to_post_id`, `conversation_id`, `mode`, and `target_created_at`. Optional `not_before` and `wait_after_previous_minutes` follow the same rules as an original post. Encode X IDs as JSON strings to preserve their digits.
 
 ### Original post or thread
 
@@ -43,6 +44,27 @@ Omit all four reply-target fields for original posts and threads. Encode X IDs a
 ```
 
 Use `text` for a single post. QueueStamp verifies each thread segment before publishing the next one as its reply.
+
+### Quote
+
+```json
+{
+  "type": "monitor_command",
+  "command": "x-persona-enqueue",
+  "args": {
+    "id": "quote-example-001",
+    "kind": "quote",
+    "text": "An example quote of an approved post.",
+    "approved_at": "2026-01-15T16:00:00Z",
+    "post_url": "https://x.com/example/status/1000000000000000000",
+    "quote_post_id": "1000000000000000000",
+    "target_author": "example",
+    "wait_after_previous_minutes": 15
+  }
+}
+```
+
+QueueStamp opens X’s quote composer for that post, pastes this text, and publishes it as a quote. The quote composer is not the bare composer and not the reply composer. A quote is one body, at most 280 Unicode code points.
 
 ### Reply
 
@@ -69,7 +91,7 @@ For a single post, put `Post` on the first line and the draft below it. For a re
 
 ## Draft identity, scheduling, and cancellation
 
-- Use a new ID and a new approval timestamp for an intentionally new draft. QueueStamp groups structured copies with the same text, normalized target, conversation ID, approval time, effective availability, expiry, and relative wait, even when the copies have different IDs. A publication or cancellation receipt on any copy applies to the group.
+- Use a new ID and a new approval timestamp for an intentionally new draft. QueueStamp groups structured copies with the same text, normalized target, quote id, conversation ID, approval time, effective availability, expiry, and relative wait, even when the copies have different IDs. A publication or cancellation receipt on any copy applies to the group.
 - **Publish selected** waits for future-dated drafts in the selected batch while the QueueStamp panel stays open. QueueStamp measures `wait_after_previous_minutes` from the latest final publication receipt saved by that Chrome profile. A profile without a previous final receipt applies the absolute availability time.
 - Use **Cancel draft** or **Cancel selected** in the panel. A cancel closes the current approval and its remaining segments. Any existing X posts stay published and can be reconciled from **Show canceled**.
 - QueueStamp reads `x-persona-enqueue` as its structured input. Slack commands named `x-persona-cancel` or `x-persona-status` belong to older integrations. QueueStamp uses its own panel for cancellation and status.
@@ -88,7 +110,9 @@ Published on X · 1700000000.000100
 <https://x.com/example/status/1000000000000000002|https://x.com/example/status/1000000000000000002>
 ```
 
-This is terminal success. The header carries the source timestamp and the following lines carry one permalink per segment in order. A single post or reply has one URL line. Obtain the item ID from the source message. A valid publication receipt takes precedence over cancellation, including when **Recheck canceled draft on X** saves the receipt later.
+This is terminal success. The header carries the source timestamp and the following lines carry one permalink per segment in order. A single post, reply, or quote has one URL line. Obtain the item ID from the source message. A valid publication receipt takes precedence over cancellation, including when **Recheck canceled draft on X** saves the receipt later.
+
+A quote is terminal success only when the published post includes a quote card for `quote_post_id`. That card is the page equivalent of `referenced_tweets` with type `quoted`. If the text posted but the quote card is missing, QueueStamp records a review hold instead of a successful quote.
 
 ### Thread segment
 
@@ -118,7 +142,7 @@ X says the reply target is unavailable. Check the target before publishing.
 Hold queue item reply-example-001. Do not retry this draft or queue a copy.
 ```
 
-Use the header to recognize the hold and display the second line as its reason. Reasons include a target that could not be viewed, multiple matches on X, an unverified submission, an expired reply, and composer problems. A later verified segment or publication receipt can resolve the review. A missing match alone is insufficient evidence to submit a replacement.
+Use the header to recognize the hold and display the second line as its reason. Reasons include a target that could not be viewed, multiple matches on X, an unverified submission, an expired reply, composer problems, and a quote whose text matched without the named quote card (`X showed matching text, but the published post did not quote the named post.`). A later verified segment or publication receipt can resolve the review. A missing match alone is insufficient evidence to submit a replacement.
 
 ### Canceled
 

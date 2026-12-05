@@ -32,7 +32,7 @@ export function readMonitordDraft(message, now = Date.now(), rejected = (_reason
   if (envelope?.type !== "monitor_command" || envelope.command !== "x-persona-enqueue") return fail("envelope");
   const args = envelope.args;
   if (!args || typeof args.id !== "string" || !itemId.test(args.id)) return fail("fields");
-  if (args.kind !== "post" && args.kind !== "reply") return fail("fields");
+  if (args.kind !== "post" && args.kind !== "reply" && args.kind !== "quote") return fail("fields");
   if (args.mode !== undefined && args.mode !== "manual" && args.mode !== "auto") return fail("fields");
   if (args.via !== undefined && args.via !== "browser" && args.via !== "api") return fail("fields");
 
@@ -44,8 +44,21 @@ export function readMonitordDraft(message, now = Date.now(), rejected = (_reason
   if (!Array.isArray(texts) || texts.length === 0 || texts.length > 20 ||
       texts.some((text) => typeof text !== "string" || !text.trim() || Array.from(text).length > 280)) return fail("text");
   let target = null;
+  let quoteOf = null;
   let expiresAt = null;
-  if (args.kind === "reply") {
+  if (args.kind === "quote") {
+    if (args.in_reply_to_post_id !== undefined || args.conversation_id !== undefined ||
+        args.mode !== undefined || args.target_created_at !== undefined) return fail("fields");
+    if (texts.length !== 1) return fail("text");
+    target = xLink(args.post_url);
+    if (!target || !decimalId.test(String(args.quote_post_id ?? "")) ||
+        target.id !== String(args.quote_post_id) ||
+        typeof args.target_author !== "string" || !author.test(args.target_author) ||
+        target.handle.toLowerCase() !== args.target_author.toLowerCase()) return fail("target");
+    quoteOf = target.id;
+  } else if (args.quote_post_id !== undefined) {
+    return fail("fields");
+  } else if (args.kind === "reply") {
     target = xLink(args.post_url);
     if (texts.length !== 1 || args.via === "api" || !target ||
         target.id !== String(args.in_reply_to_post_id ?? "") ||
@@ -64,7 +77,7 @@ export function readMonitordDraft(message, now = Date.now(), rejected = (_reason
   const minutes = args.wait_after_previous_minutes === undefined ? 0 : args.wait_after_previous_minutes;
   const waitMs = typeof minutes === "number" && minutes >= 0 && Number.isSafeInteger(minutes * 60000)
     ? minutes * 60000 : null;
-  return { id: args.id, ts: message.ts, texts, target, expiresAt, approvedAt: approvalTime, waitMs, availableAt: Math.max(approvalTime, dueTime),
+  return { id: args.id, ts: message.ts, texts, target, quoteOf, expiresAt, approvedAt: approvalTime, waitMs, availableAt: Math.max(approvalTime, dueTime),
     conversationId: args.conversation_id == null ? null : String(args.conversation_id) };
 }
 

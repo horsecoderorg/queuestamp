@@ -304,12 +304,14 @@ export function createXPublishingPanel(channel) {
   }
 
   async function findXLink(view, { suppliedLink = "", probe = false, checkParent = false, preferParent = false } = {}) {
+    const quoting = Boolean(view.quoteOf);
     const targetId = view.target?.id ?? "";
+    const replyTargetId = quoting ? "" : targetId;
     const account = channel.settings.account;
     const posts = `https://x.com/${account}`;
-    const profile = targetId ? `${posts}/with_replies` : posts;
-    const ownThread = view.target?.handle.toLowerCase() === account.toLowerCase();
-    const parentFirst = ownThread || (preferParent && Boolean(view.target));
+    const profile = replyTargetId ? `${posts}/with_replies` : posts;
+    const ownThread = !quoting && view.target?.handle.toLowerCase() === account.toLowerCase();
+    const parentFirst = !quoting && (ownThread || (preferParent && Boolean(view.target)));
     const exact = suppliedLink ? xLink(suppliedLink) : null;
     if (suppliedLink && (!exact || exact.handle.toLowerCase() !== account.toLowerCase() || exact.id === targetId)) {
       throw new Error(`Enter the published draft’s link from @${account}.`);
@@ -318,7 +320,7 @@ export function createXPublishingPanel(channel) {
       ? [[view.target.url, 0], [posts, 1250], [view.target.url, 3500], [profile, 0]] : [[profile, 0], [profile, 2500], [profile, 7000]];
     const sources = probe && !exact ? [...checks.slice(0, ownThread ? 2 : 1), [profile, 0]] : checks;
     const notBefore = Math.floor(Math.max(Number(view.ts) * 1000, view.startedAt || 0) / 1000) * 1000;
-    const options = { account, text: view.text, notBefore, targetId };
+    const options = { account, text: view.text, notBefore, targetId: replyTargetId, quoteId: quoting ? view.quoteOf : "" };
     let openedPage = checks[0][0];
     const tab = await chrome.tabs.create({ url: openedPage, active: parentFirst || Boolean(exact) });
     const navigate = async (page, { foreground = false, reload = true } = {}) => {
@@ -354,8 +356,13 @@ export function createXPublishingPanel(channel) {
           ambiguous = true;
           break;
         }
+        if (result?.quoteMissing) {
+          reviewCandidate = result.url;
+          continue;
+        }
         if (!result?.url) continue;
-        if (!targetId || exact) {
+        reviewCandidate = undefined;
+        if (!replyTargetId || exact) {
           link = result.url;
           break;
         }
@@ -365,7 +372,7 @@ export function createXPublishingPanel(channel) {
         if (link) break;
         reviewCandidate = result.url;
       }
-      if (checkParent && probe && readable && !link && !reviewCandidate && !ambiguous && view.target) {
+      if (!quoting && checkParent && probe && readable && !link && !reviewCandidate && !ambiguous && view.target) {
         if (openedPage !== view.target.url) await navigate(view.target.url, { foreground: true });
         else await chrome.tabs.update(tab.id, { active: true });
         const { parentState } = await lookup(undefined, true) ?? {};
@@ -383,9 +390,16 @@ export function createXPublishingPanel(channel) {
     }
     if (!link) {
       if (ambiguous) throw Object.assign(new Error("X showed multiple matches. Verify the exact published link."), { itemReview: true });
-      if (exact) throw new Error("X did not verify this link against the draft and its reply target.");
+      if (exact) {
+        throw new Error(quoting
+          ? "X did not verify this link as a quote of the named post."
+          : "X did not verify this link against the draft and its reply target.");
+      }
       if (reviewCandidate) {
-        throw Object.assign(new Error("X showed matching text, but the reply page did not confirm the exact parent."), { reviewCandidate });
+        const message = quoting
+          ? "X showed matching text, but the published post did not quote the named post."
+          : "X showed matching text, but the reply page did not confirm the exact parent.";
+        throw Object.assign(new Error(message), { reviewCandidate, quoteMissing: quoting });
       }
       if (probe && readable) return null;
       if (probe) {
@@ -428,7 +442,9 @@ export function createXPublishingPanel(channel) {
       if (!error.reviewCandidate) throw error;
       let updated;
       try {
-        updated = await saveParentReview(api, channel.settings, group, view, error.reviewCandidate, rememberClaim, options);
+        updated = error.quoteMissing
+          ? await saveDraftReview(api, channel.settings, group, view, error.message, rememberClaim, options)
+          : await saveParentReview(api, channel.settings, group, view, error.reviewCandidate, rememberClaim, options);
       } catch (slackError) {
         throw new Error(`${error.message} Slack did not confirm a review note. ${slackError.message}`);
       }
@@ -450,7 +466,11 @@ export function createXPublishingPanel(channel) {
     if (draftAvailableAt(draft, options) > Date.now()) throw new Error("This Slack draft is still scheduled.");
     if (draft.expiresAt !== null && draft.expiresAt < Date.now()) throw new Error("This reply expired before publication.");
     const destination = xDestination(view);
-    if (!destination) throw new Error("The X draft has missing text or an invalid reply target.");
+    if (!destination) {
+      throw new Error(view.quoteOf
+        ? "The X draft has missing text or an invalid quoted post."
+        : "The X draft has missing text or an invalid reply target.");
+    }
     const key = submissionKey(view);
     return navigator.locks.request(key, { ifAvailable: true }, async (lock) => {
       if (!lock) throw new Error("This X submission is already running in another panel.");
@@ -476,7 +496,12 @@ export function createXPublishingPanel(channel) {
         views.set(view.id, attempt);
         const [execution] = await chrome.scripting.executeScript({
           target: { tabId: tab.id }, func: clickComposer,
-          args: [{ account: channel.settings.account, text: view.text, targetId: view.target?.id ?? "" }, composerWaitMs],
+          args: [{
+            account: channel.settings.account,
+            text: view.text,
+            targetId: view.quoteOf ? "" : (view.target?.id ?? ""),
+            quoteUrl: view.quoteOf ? (view.target?.url ?? "") : "",
+          }, composerWaitMs],
         }).catch(() => []);
         await chrome.storage.local.set({ [pacingKey()]: Date.now() }).catch(() => {});
         if (execution?.result?.error || execution?.result?.signedOut) {
@@ -532,7 +557,9 @@ export function createXPublishingPanel(channel) {
       button.setAttribute("aria-pressed", String(selected === item.id));
       const label = document.createElement("span");
       label.className = "draft-label";
-      const kind = item.total > 1 ? `Thread · ${item.total} posts` : item.target ? `Reply to @${item.target.handle}` : "Original post";
+      const kind = item.total > 1 ? `Thread · ${item.total} posts`
+        : item.quoteOf ? `Quote of @${item.target.handle}`
+        : item.target ? `Reply to @${item.target.handle}` : "Original post";
       label.textContent = kind;
       const age = document.createElement("time");
       setQueueTime(age, item.ts, now);
@@ -616,7 +643,7 @@ export function createXPublishingPanel(channel) {
     setQueueTime(ui("draft-age"), item.group[0].draft.ts);
     ui("review-title").textContent = view.total > 1
       ? `Thread · post ${Math.min((view.step ?? 0) + 1, view.total)} of ${view.total}`
-      : view.target ? "Review reply" : "Review post";
+      : view.quoteOf ? "Review quote" : view.target ? "Review reply" : "Review post";
     ui("draft-text").textContent = view.text ?? item.group[0].draft.texts[0];
     const target = ui("target");
     const publishedUrl = view.publishedUrl || view.matchedX;
@@ -624,6 +651,7 @@ export function createXPublishingPanel(channel) {
     target.hidden = !view.target && !publishedUrl && !candidate;
     target.href = publishedUrl || candidate || view.target?.url || "#";
     target.textContent = publishedUrl ? "View published post" : candidate ? "View possible match on X"
+      : view.quoteOf ? `Open quoted post by @${view.target.handle}`
       : view.target ? `Open target post by @${view.target.handle}` : "";
     ui("claim").hidden = !canClaim;
     ui("check").hidden = canClaim || view.state === "posted" || canceled;
@@ -818,7 +846,7 @@ export function createXPublishingPanel(channel) {
       const step = view.step;
       const held = view.state === "review" || (mode === "publish" && item.view.batchIssue);
       if (publish && held && mode !== "retry") {
-        const reason = view.target && !view.matchedX && !view.attempted && !view.parentReview?.candidate &&
+        const reason = !view.quoteOf && view.target && !view.matchedX && !view.attempted && !view.parentReview?.candidate &&
           await missingReviewParent(view);
         if (reason && !signal.aborted) return cancelBatchItem(group, view, reason);
         views.set(view.id, { ...view, batchIssue: item.view.batchIssue });
