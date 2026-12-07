@@ -34,7 +34,9 @@ function asDraft(message, settings) {
 }
 
 function signature(draft) {
-  return JSON.stringify([draft.texts, draft.target, draft.conversationId]);
+  const parts = [draft.texts, draft.target, draft.conversationId];
+  if (draft.quoteOf) parts.push(draft.quoteOf);
+  return JSON.stringify(parts);
 }
 
 function approvalKey(draft) {
@@ -80,6 +82,7 @@ export function previewGroup(group, settings) {
     expiresAt: first.draft.expiresAt, waitMs: first.draft.waitMs,
     text: first.draft.texts[0],
     target: first.draft.target,
+    quoteOf: first.draft.quoteOf ?? null,
     total: first.draft.texts.length,
     state: group.some(({ message }) => reactedBy(message, saved, settings.publisher)) ? "posted"
       : conflict ? "conflict"
@@ -252,6 +255,7 @@ export async function inspectGroup(api, settings, group, options) {
     cancelReason, parentReview, reviewReason, signature: signature(draft),
     step: urls.length, total, urls, publishedUrl: published, text: draft.texts[urls.length],
     target: urls.length ? xLink(urls.at(-1)) : draft.target,
+    quoteOf: urls.length ? null : (draft.quoteOf ?? null),
   };
 }
 
@@ -270,6 +274,12 @@ export function xDestination(view) {
   if (typeof view.text !== "string" || !view.text.trim()) return null;
   const url = new URL(composeIntent);
   url.searchParams.set("text", view.text);
+  if (view.quoteOf) {
+    const target = xLink(view.target?.url);
+    if (!target || target.id !== view.target?.id || target.id !== String(view.quoteOf)) return null;
+    url.searchParams.set("url", target.url);
+    return url.href;
+  }
   if (view.target) {
     const target = xLink(view.target.url);
     if (!target || target.id !== view.target.id) return null;
