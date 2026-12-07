@@ -91,3 +91,14 @@ The packager leaves out tests, source maps, dotfiles, `node_modules`, and local 
 ## Extension structure
 
 `extension/panel.mjs` owns the Slack connection, settings, and shared panel status. `extension/slack.mjs` provides channel history, thread replies, and reaction operations. The X publishing feature lives under `extension/x-publishing/` and owns draft parsing, approval and receipt rules, review controls, and browser interaction with X.
+
+## Export a public GameSheet schedule
+
+Choose **Export GameSheet schedule** in the side panel, enter the numeric GameSheet season ID, and choose **Download schedule JSON**. Chrome may ask for optional access to gamesheetstats.com. This page makes one anonymous request for the public schedule and saves a local file. It uses no Slack connection, X session, or background schedule. A provider block, invalid response, or full 1,000-game page stops the export.
+
+To import it, use Workshop's youth hockey CLI with the same GameSheet ID and your local season label and start year. For example:
+
+```sh
+python3 capabilities/scripts/youth_hockey.py --database /path/to/hockey.sqlite3 import-gamesheet-file \
+  --file /path/to/gamesheet-42.json --season-id 42 --season '2026-27' --season-start-year 2026
+```
