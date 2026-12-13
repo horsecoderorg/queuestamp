@@ -76,9 +76,11 @@ sync.addEventListener("click", () => run("Reading the Schoology Grade Report…"
   });
   if (!result) throw new Error("The Grade Report could not be read. Reload it and try again.");
   status.textContent = "Reading student activity and upcoming work…";
-  const dashboard = joinDashboardRows(await collectDashboard(), result);
+  const source = await collectDashboard();
+  const dashboard = joinDashboardRows(source, result);
   await navigator.locks.request(sheetKey, () => saveSnapshot(token, spreadsheetId, { ...result, ...dashboard }));
-  return `Saved ${result.courseCount} courses, ${result.assignments.length} assignments, ${dashboard.submissions.length} activity items, and ${dashboard.dueItems.length} due items.`;
+  const counts = `Saved ${result.courseCount} courses, ${result.assignments.length} assignments, ${dashboard.submissions.length} activity items, and ${dashboard.dueItems.length} due items.`;
+  return source.activityIncomplete ? `${counts} The submission feed did not finish loading. Activity includes only Recently Completed items.` : counts;
 }));
 
 render();

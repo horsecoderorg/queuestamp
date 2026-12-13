@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { joinDashboardRows } from "../personal/schoology/activity.mjs";
+import { collectDashboard, joinDashboardRows, readParentActivity } from "../personal/schoology/activity.mjs";
 import { saveSnapshot } from "../personal/schoology/sheets.mjs";
 
 test("dashboard rows link only to a unique assignment for the same student", () => {
@@ -19,12 +19,13 @@ test("dashboard rows link only to a unique assignment for the same student", () 
     dueItems: [
       { courseId: "", sourceUrl: "https://app.schoology.com/assignment/1", title: "Different label" },
       { courseId: "11", sourceUrl: "https://app.schoology.com/course/11/preview/98/parent", title: "Duplicate title" },
+      { courseId: "11", sourceUrl: "https://app.schoology.com/course/11/preview/98/parent?url=assignment%2F3", title: "Duplicate title" },
     ],
   };
   const joined = joinDashboardRows(dashboard, report);
   assert.equal(joined.submissions[0].assignmentId, "I-1");
   assert.deepEqual(joined.dueItems.map(({ courseId, assignmentId }) => [courseId, assignmentId]), [
-    ["11", "I-1"], ["11", ""],
+    ["11", "I-1"], ["11", ""], ["11", "I-3"],
   ]);
   assert.throws(() => joinDashboardRows({ ...dashboard, student: "Other student" }, report), /different students/);
 });
@@ -60,4 +61,49 @@ test("the first dashboard sync adds both tabs and all rows in an atomic request"
   assert.equal(first(writes[3].rows[0]), "snapshot_id");
   const ids = [first(writes[0].rows[0]), first(writes[1].rows[0]), first(writes[2].rows[1])];
   assert.equal(new Set(ids).size, 1);
+});
+
+test("the dashboard collector waits for the committed URL and Schoology's rendered lists", async (t) => {
+  const observed = [
+    { status: "complete", url: "about:blank", pendingUrl: "https://app.schoology.com/parent/home" },
+    { status: "complete", url: "https://app.schoology.com/parent/home" },
+    { status: "complete", url: "https://app.schoology.com/parent/home" },
+  ];
+  const results = [
+    { pending: "Schoology's overdue list" },
+    { student: "Student", submissions: [], dueItems: [], activityLoaded: true },
+  ];
+  const calls = [];
+  const chrome = {
+    tabs: {
+      create: async (opts) => {
+        assert.equal(opts.active, false);
+        return { id: 42 };
+      },
+      get: async () => {
+        calls.push("get");
+        return observed.shift();
+      },
+      remove: async (id) => {
+        assert.equal(id, 42);
+        calls.push("remove");
+      },
+    },
+    scripting: {
+      executeScript: async ({ target, func }) => {
+        assert.equal(target.tabId, 42);
+        assert.equal(func, readParentActivity);
+        calls.push("read");
+        return [{ result: results.shift() }];
+      },
+    },
+  };
+  t.mock.method(globalThis, "setTimeout", (callback) => queueMicrotask(callback));
+  globalThis.chrome = chrome;
+  try {
+    assert.deepEqual(await collectDashboard(), { student: "Student", submissions: [], dueItems: [], activityLoaded: true });
+    assert.deepEqual(calls, ["get", "get", "read", "get", "read", "remove"]);
+  } finally {
+    delete globalThis.chrome;
+  }
 });

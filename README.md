@@ -117,8 +117,8 @@ In the side panel, choose **Connect Google Sheets** once. Open your child's
 Schoology Grade Report and click **Sync Schoology**. Chrome may ask for
 Schoology access on the first sync. The side panel shows the save result and
 links to the Sheet. The Grade Report determines which assignments and grades
-are captured. The dashboard capture includes the recent submissions loaded by
-Schoology, linked Recently Completed items, and the upcoming and overdue lists.
+are captured. The dashboard capture includes submission entries in the recent activity
+feed, linked Recently Completed items, and the upcoming and overdue lists.
 Only submitted activity rows carry Schoology's displayed activity time when
 available. Dashboard entries are joined to grade-report assignments only by an
 unambiguous match. The dashboard tab opens in the background and closes after

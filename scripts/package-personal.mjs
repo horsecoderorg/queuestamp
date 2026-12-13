@@ -25,7 +25,7 @@ try {
   await cp(feature, join(extension, "schoology"), { recursive: true });
   const manifestPath = join(extension, "manifest.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  manifest.version_name = `${manifest.version} + Schoology activity`;
+  manifest.version_name = `${manifest.version} + Schoology activity r2`;
   manifest.host_permissions.push("https://sheets.googleapis.com/*");
   manifest.optional_host_permissions.push("https://app.schoology.com/*");
   manifest.oauth2 = {
