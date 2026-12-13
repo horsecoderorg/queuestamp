@@ -46,7 +46,9 @@ async function sheetsRequest(token, path, body) {
     signal: AbortSignal.timeout(25000),
   });
   if (!response.ok) {
-    throw new Error(`Google Sheets returned HTTP ${response.status}. Check the spreadsheet and reconnect Google Sheets if needed.`);
+    const error = new Error(`Google Sheets returned HTTP ${response.status}. Check the spreadsheet and reconnect Google Sheets if needed.`);
+    error.httpStatus = response.status;
+    throw error;
   }
   return response.json();
 }
@@ -62,6 +64,18 @@ function cells(values) {
 
 function header(columns) {
   return cells(["snapshot_id", "captured_at_utc", ...columns.map(([heading]) => heading)]);
+}
+
+export async function getLastSnapshotTime(token, spreadsheetId) {
+  const range = encodeURIComponent("'Course Grades'!B2:B");
+  const path = `/${encodeURIComponent(spreadsheetId)}/values/${range}?majorDimension=COLUMNS`;
+  const { values } = await sheetsRequest(token, path);
+  let latest = null;
+  for (const value of values?.[0] ?? []) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(value) || !Number.isFinite(Date.parse(value))) continue;
+    if (!latest || Date.parse(value) > Date.parse(latest)) latest = value;
+  }
+  return latest;
 }
 
 export async function createSpreadsheet(token) {

@@ -107,3 +107,40 @@ test("the dashboard collector waits for the committed URL and Schoology's render
     delete globalThis.chrome;
   }
 });
+
+test("last sync is the latest saved capture time, ignoring blanks and non-timestamps", async (t) => {
+  const { getLastSnapshotTime } = await import("../personal/schoology/sheets.mjs");
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.match(decodeURIComponent(url), /\/values\/'Course Grades'!B2:B\?majorDimension=COLUMNS$/);
+    assert.equal(request.method, "GET");
+    return new Response(JSON.stringify({ values: [[
+      "", "2026-12-13T01:23:45.123Z", "2026-12-13T01:23:45.123Z",
+      "invalid", "2026-12-12T22:00:00.000Z",
+    ]] }));
+  });
+  assert.equal(await getLastSnapshotTime("mock", "mock-sheet"), "2026-12-13T01:23:45.123Z");
+});
+
+test("Schoology status does not infer a login from an open tab", async () => {
+  const { checkSchoologySession, formatLastSync, isGradeReport } = await import("../personal/schoology/status.mjs");
+  let granted = false;
+  let page = "signed-out";
+  globalThis.chrome = {
+    permissions: { contains: async () => granted },
+    tabs: { query: async () => [{
+      id: 21, active: true, url: "https://app.schoology.com/parent/grades_attendance/grades",
+    }] },
+    scripting: { executeScript: async () => [{ result: page }] },
+  };
+  try {
+    assert.match((await checkSchoologySession()).message, /Access needed/);
+    granted = true;
+    assert.equal((await checkSchoologySession()).state, "attention");
+    page = "parent";
+    assert.equal((await checkSchoologySession()).state, "ready");
+    assert.equal(isGradeReport("https://example.com/parent/grades_attendance/grades"), false);
+    assert.match(formatLastSync("2026-12-13T01:00:00Z", Date.parse("2026-12-13T01:05:00Z")), /^5 min ago/);
+  } finally {
+    delete globalThis.chrome;
+  }
+});

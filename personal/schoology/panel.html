@@ -5,6 +5,20 @@
     <section id="schoology-panel" role="tabpanel" aria-labelledby="schoology-tab" hidden>
       <div class="card schoology-card">
         <h2>Schoology snapshots</h2>
+        <div class="connections schoology-connections" aria-label="Schoology sync connections">
+          <div id="schoology-service" class="service">
+            <span class="service-name">Schoology</span>
+            <p id="schoology-session" aria-live="polite">Checking…</p>
+          </div>
+          <div id="schoology-sheets-service" class="service">
+            <span class="service-name">Google Sheets</span>
+            <p id="schoology-sheets-session" aria-live="polite">Checking…</p>
+          </div>
+        </div>
+        <div class="schoology-sync-meta">
+          <p><strong>Last sync</strong> <time id="schoology-last-sync">Checking…</time></p>
+          <button id="schoology-check" class="text-button" type="button">Check status</button>
+        </div>
         <div id="schoology-setup" hidden>
           <p class="small">Connect Google Sheets to save grades, assignments, and student activity.</p>
           <div class="actions">
@@ -12,7 +26,6 @@
           </div>
         </div>
         <div id="schoology-connected" hidden>
-          <p class="small">Open your child’s Grade Report in the active tab, then sync.</p>
           <div class="actions">
             <button id="schoology-sync" type="button">Sync Schoology</button>
             <a class="button secondary" href="https://app.schoology.com/parent/grades_attendance/grades" target="_blank" rel="noopener noreferrer">Open Grade Report</a>
