@@ -256,3 +256,32 @@ test("cli packages the checkout within budget and enforces the live version bump
     fs.rmSync(skipped, { recursive: true, force: true });
   }
 });
+
+test("personal ZIP uses the numeric manifest version and refuses custom archive names", () => {
+  const output = tempDir();
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "extension", "manifest.json"), "utf8"));
+    const packageScript = path.join(repoRoot, "scripts", "package-personal.mjs");
+    const clientId = "1234-preview.apps.googleusercontent.com";
+    const run = (target) => spawnSync(process.execPath, [packageScript, target, clientId], { encoding: "utf8" });
+    const packed = run(output);
+    assert.equal(packed.status, 0, packed.stderr);
+    const expected = path.join(output, `queuestamp-personal-${manifest.version}.zip`);
+    assert.equal(packed.stdout.trim(), expected);
+
+    const archived = spawnSync("unzip", ["-p", expected, "QueueStamp/manifest.json"], { encoding: "utf8" });
+    assert.equal(archived.status, 0, archived.stderr);
+    const personal = JSON.parse(archived.stdout);
+    assert.equal(personal.version, manifest.version);
+    assert.equal(personal.version_name, manifest.version_name);
+    assert.equal(personal.key, manifest.key);
+    assert.equal(personal.oauth2.client_id, clientId);
+
+    assert.notEqual(run(output).status, 0);
+    const custom = run(path.join(output, "arbitrary.zip"));
+    assert.notEqual(custom.status, 0);
+    assert.match(custom.stderr, /OUTPUT_DIRECTORY/);
+  } finally {
+    fs.rmSync(output, { recursive: true, force: true });
+  }
+});

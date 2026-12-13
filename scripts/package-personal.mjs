@@ -3,17 +3,20 @@ import { cp, mkdtemp, mkdir, readFile, rm, unlink, writeFile } from "node:fs/pro
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { collectExtensionFiles } from "./package.mjs";
+import { collectExtensionFiles, parseReleaseVersion } from "./package.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const source = join(repo, "extension");
 const feature = join(repo, "personal", "schoology");
-const [output, clientId] = process.argv.slice(2);
-if (!output?.endsWith(".zip") || !/^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(clientId ?? "")) {
-  throw new Error("Usage: node scripts/package-personal.mjs OUTPUT.zip GOOGLE_CHROME_OAUTH_CLIENT_ID");
+const [outputDir, clientId, ...extra] = process.argv.slice(2);
+if (!outputDir || /\.zip$/i.test(outputDir) || extra.length ||
+    !/^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(clientId ?? "")) {
+  throw new Error("Usage: node scripts/package-personal.mjs OUTPUT_DIRECTORY GOOGLE_CHROME_OAUTH_CLIENT_ID");
 }
 
-const archive = resolve(output);
+const manifest = JSON.parse(await readFile(join(source, "manifest.json"), "utf8"));
+if (!parseReleaseVersion(manifest.version)) throw new Error("Set a dotted QueueStamp version in extension/manifest.json.");
+const archive = resolve(outputDir, `queuestamp-personal-${manifest.version}.zip`);
 const staging = await mkdtemp(join(tmpdir(), "queuestamp-personal-"));
 try {
   const extension = join(staging, "QueueStamp");
@@ -24,8 +27,6 @@ try {
   }
   await cp(feature, join(extension, "schoology"), { recursive: true });
   const manifestPath = join(extension, "manifest.json");
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  manifest.version_name = `${manifest.version} + Schoology status`;
   manifest.host_permissions.push("https://sheets.googleapis.com/*");
   manifest.optional_host_permissions.push("https://app.schoology.com/*");
   manifest.oauth2 = {
