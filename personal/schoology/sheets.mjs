@@ -36,6 +36,16 @@ const tabs = [
     ],
     source: "dueItems",
   },
+  {
+    title: "Assignment Submissions", id: 5,
+    columns: [
+      ["course_id", "courseId"], ["course", "courseName"], ["assignment_id", "assignmentId"],
+      ["item", "title"], ["evidence", "evidence"], ["submission_status_as_shown", "status"],
+      ["timeliness_as_shown", "timeliness"], ["submitted_as_shown", "submittedAt"],
+      ["attempt", "attempt"], ["last_modified_as_shown", "modifiedAt"], ["schoology_url", "sourceUrl"],
+    ],
+    source: "assignmentSubmissions",
+  },
 ];
 
 async function sheetsRequest(token, path, body) {

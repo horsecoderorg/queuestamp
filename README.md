@@ -98,9 +98,9 @@ The personal ZIP has **X Publishing** and **Schoology** tabs in the QueueStamp
 side panel. The panel remembers the last selected tab.
 It appends the active Schoology parent Grade Report and the child's
 parent dashboard to one private Google Sheet. **Course Grades**,
-**Assignments**, **Submission Activity**, and **Upcoming and Overdue** share
-one snapshot ID and capture time. Existing snapshot Sheets gain the two
-dashboard tabs on the first successful sync.
+**Assignments**, **Submission Activity**, **Upcoming and Overdue**, and
+**Assignment Submissions** share one snapshot ID and capture time. A sync adds
+any new tabs to existing snapshot Sheets.
 
 Enable the Google Sheets API in a Google Cloud project and register a Chrome
 Extension OAuth client for your unpacked QueueStamp extension ID. Its default
@@ -130,3 +130,9 @@ Only submitted activity rows carry Schoology's displayed activity time when
 available. Dashboard entries are joined to grade-report assignments only by an
 unambiguous match. The dashboard tab opens in the background and closes after
 the read.
+
+**Assignment Submissions** checks each distinct Schoology assignment linked in
+the recent activity and due-work lists. Classic assignment receipts include
+their displayed submission time and timeliness. Assessment attempts may only
+show a last-modified time, which is saved separately. A page with no observable
+submission status is recorded without inferring that work is missing.

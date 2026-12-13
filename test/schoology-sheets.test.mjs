@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { collectDashboard, joinDashboardRows, readParentActivity } from "../personal/schoology/activity.mjs";
 import { saveSnapshot } from "../personal/schoology/sheets.mjs";
+import { readAssignmentSubmission, submissionCandidates } from "../personal/schoology/submissions.mjs";
 
 test("dashboard rows link only to a unique assignment for the same student", () => {
   const report = {
@@ -30,7 +31,7 @@ test("dashboard rows link only to a unique assignment for the same student", () 
   assert.throws(() => joinDashboardRows({ ...dashboard, student: "Other student" }, report), /different students/);
 });
 
-test("the first dashboard sync adds both tabs and all rows in an atomic request", async (t) => {
+test("the first dashboard sync adds its new tabs and all rows in an atomic request", async (t) => {
   const calls = [];
   const existing = { sheets: [
     { properties: { title: "Course Grades", sheetId: 1 } },
@@ -48,18 +49,19 @@ test("the first dashboard sync adds both tabs and all rows in an atomic request"
     assignments: [{ courseId: "11", assignmentId: "I-1", assignment: "Task" }],
     submissions: [{ courseId: "11", assignmentId: "I-1", kind: "submitted", title: "Task" }],
     dueItems: [],
+    assignmentSubmissions: [{ courseId: "11", assignmentId: "I-1", evidence: "assignment_submission", submittedAt: "Dec 12, 2026 at 8:15 am" }],
   });
 
   assert.deepEqual(calls.map((call) => call.method), ["GET", "POST"]);
   const { requests } = JSON.parse(calls[1].body);
   const tabs = requests.filter((r) => r.addSheet).map((r) => r.addSheet.properties);
-  assert.deepEqual(tabs.map(({ title, sheetId }) => [title, sheetId]), [["Submission Activity", 4], ["Upcoming and Overdue", 5]]);
+  assert.deepEqual(tabs.map(({ title, sheetId }) => [title, sheetId]), [["Submission Activity", 4], ["Upcoming and Overdue", 5], ["Assignment Submissions", 6]]);
   const writes = requests.filter((r) => r.appendCells).map((r) => r.appendCells);
-  assert.deepEqual(writes.map(({ sheetId, rows }) => [sheetId, rows.length]), [[1, 1], [2, 1], [4, 2], [5, 1]]);
+  assert.deepEqual(writes.map(({ sheetId, rows }) => [sheetId, rows.length]), [[1, 1], [2, 1], [4, 2], [5, 1], [6, 2]]);
   const first = (row) => row.values[0].userEnteredValue.stringValue;
   assert.equal(first(writes[2].rows[0]), "snapshot_id");
   assert.equal(first(writes[3].rows[0]), "snapshot_id");
-  const ids = [first(writes[0].rows[0]), first(writes[1].rows[0]), first(writes[2].rows[1])];
+  const ids = [first(writes[0].rows[0]), first(writes[1].rows[0]), first(writes[2].rows[1]), first(writes[4].rows[1])];
   assert.equal(new Set(ids).size, 1);
 });
 
@@ -163,5 +165,39 @@ test("an expired dashboard session exits immediately and closes its temporary ta
     assert.equal(closed, true);
   } finally {
     delete globalThis.chrome;
+  }
+});
+
+test("assignment detail candidates dedupe preview and direct URLs without including calendar events", () => {
+  assert.deepEqual(submissionCandidates({
+    submissions: [
+      { title: "Task", sourceUrl: "https://app.schoology.com/course/11/preview/9/parent?url=assignment%2F334" },
+      { title: "Foreign host", sourceUrl: "https://example.org/assignment/8" },
+    ],
+    dueItems: [
+      { title: "Task", sourceUrl: "https://app.schoology.com/assignment/334", assignmentId: "I-334", status: "overdue" },
+      { title: "Calendar", sourceUrl: "https://app.schoology.com/assignment/8", status: "event" },
+    ],
+  }).map(({ assignmentId }) => assignmentId), ["I-334"]);
+});
+
+test("assessment last-modified time is separate from the submission timestamp", () => {
+  const fields = [["Attempt", "1"], ["Status", "Submitted"], ["Last Modified", "Dec 12, 2026 8:15 am"]];
+  const article = { querySelectorAll: () => headers };
+  const headers = fields.map(([label, value]) => ({
+    textContent: label, closest: () => article,
+    parentElement: { parentElement: { querySelector: () => ({ textContent: value }) } },
+  }));
+  globalThis.document = {
+    querySelector: (selector) => selector === "#child-session-banner" ? { textContent: "Student" } : null,
+    querySelectorAll: () => headers,
+  };
+  try {
+    assert.deepEqual(readAssignmentSubmission("Student"), { records: [{
+      evidence: "assessment_attempt", status: "Submitted", attempt: "1", modifiedAt: "Dec 12, 2026 8:15 am",
+    }] });
+    assert.deepEqual(readAssignmentSubmission("Other"), { wrongStudent: true });
+  } finally {
+    delete globalThis.document;
   }
 });
