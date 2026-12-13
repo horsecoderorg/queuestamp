@@ -91,3 +91,27 @@ The packager leaves out tests, source maps, dotfiles, `node_modules`, and local 
 ## Extension structure
 
 `extension/panel.mjs` owns the Slack connection, settings, and shared panel status. `extension/slack.mjs` provides channel history, thread replies, and reaction operations. The X publishing feature lives under `extension/x-publishing/` and owns draft parsing, approval and receipt rules, review controls, and browser interaction with X.
+
+## Schoology in an unpacked personal build
+
+The personal ZIP includes **Sync Schoology** in the QueueStamp side panel.
+It appends the active Schoology parent Grade Report to a private Google Sheet.
+**Course Grades** and **Assignments** share a snapshot ID and capture time.
+
+Enable the Google Sheets API in a Google Cloud project and register a Chrome
+Extension OAuth client for your unpacked QueueStamp extension ID. Its default
+ID is `lilmkgcddccpnbnaclmcjdlkkcagdjnp`. Build the personal ZIP with:
+
+```sh
+node scripts/package-personal.mjs QueueStamp-personal.zip YOUR_CHROME_CLIENT_ID.apps.googleusercontent.com
+```
+
+Unzip and copy the contents of the included `QueueStamp` folder into the
+current unpacked install folder, then reload QueueStamp on
+`chrome://extensions`. The package uses QueueStamp's existing extension key.
+
+In the side panel, choose **Connect Google Sheets** once. Open your child's
+Schoology Grade Report and click **Sync Schoology**. Chrome may ask for
+Schoology access on the first sync. The side panel shows the save result and
+links to the Sheet. The Grade Report determines which assignments and grades
+are captured.

@@ -1,0 +1,81 @@
+import { readGradeReport } from "./report.mjs";
+import { createSpreadsheet, saveSnapshot } from "./sheets.mjs";
+
+const origin = "https://app.schoology.com/*";
+const sheetKey = "schoologySpreadsheetId";
+const connect = document.querySelector("#schoology-connect");
+const sync = document.querySelector("#schoology-sync");
+const sheet = document.querySelector("#schoology-sheet");
+const status = document.querySelector("#schoology-status");
+
+const { [sheetKey]: initialSpreadsheetId } = await chrome.storage.local.get(sheetKey);
+let spreadsheetId = initialSpreadsheetId;
+let busy = false;
+
+function render() {
+  sync.disabled = busy || !spreadsheetId;
+  connect.disabled = busy;
+  connect.textContent = spreadsheetId ? "Reconnect Google Sheets" : "Connect Google Sheets";
+  sheet.hidden = !spreadsheetId;
+  if (spreadsheetId) {
+    sheet.href = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}/edit`;
+  }
+}
+
+async function run(message, action) {
+  if (busy) return;
+  busy = true;
+  status.textContent = message;
+  render();
+  try {
+    status.textContent = await action();
+  } catch (error) {
+    status.textContent = error.message || "The Schoology action failed.";
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+connect.addEventListener("click", () => run("Connecting to Google Sheets…", async () => {
+  const { token } = await chrome.identity.getAuthToken({ interactive: true });
+  if (!token) throw new Error("Google did not authorize the connection.");
+
+  await navigator.locks.request(sheetKey, async () => {
+    ({ [sheetKey]: spreadsheetId } = await chrome.storage.local.get(sheetKey));
+    if (!spreadsheetId) {
+      spreadsheetId = await createSpreadsheet(token);
+      await chrome.storage.local.set({ [sheetKey]: spreadsheetId });
+    }
+  });
+  return "Open your child’s Grade Report and click Sync Schoology.";
+}));
+
+sync.addEventListener("click", () => run("Reading the Schoology Grade Report…", async () => {
+  if (!await chrome.permissions.request({ origins: [origin] })) {
+    throw new Error("Allow QueueStamp to read Schoology when Chrome asks.");
+  }
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const url = new URL(tab?.url ?? "about:blank");
+  if (url.origin !== "https://app.schoology.com" || !/^\/parent\/grades_attendance\/grades\/?$/.test(url.pathname)) {
+    throw new Error("Open the Schoology parent Grade Report in the active tab.");
+  }
+
+  let token;
+  try {
+    ({ token } = await chrome.identity.getAuthToken({ interactive: false }));
+  } catch {
+    throw new Error("Reconnect Google Sheets and try again.");
+  }
+  if (!token) throw new Error("Reconnect Google Sheets and try again.");
+
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: readGradeReport,
+  });
+  if (!result) throw new Error("The Grade Report could not be read. Reload it and try again.");
+  await saveSnapshot(token, spreadsheetId, result);
+  return `Saved ${result.courseCount} courses and ${result.assignments.length} assignments.`;
+}));
+
+render();
