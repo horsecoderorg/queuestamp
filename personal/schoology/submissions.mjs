@@ -35,8 +35,7 @@ export function readAssignmentSubmission(student) {
   if (panel) {
     const records = [...panel.querySelectorAll("li")].flatMap((row) => {
       const link = row.querySelector(".dropbox-view-link");
-      const label = link?.querySelector(".revision-num")?.textContent ?? "";
-      if (!/\bAssignment submitted\b/i.test(label)) return [];
+      if (!link?.querySelector(".revision-num")) return [];
       const timestamp = [...row.querySelectorAll("span.visually-hidden")]
         .map(text).find((label) => /^[A-Z][a-z]+ \d{1,2}, \d{4} at \d/i.test(label)) ?? "";
       return [{
@@ -53,11 +52,11 @@ export function readAssignmentSubmission(student) {
     const records = [];
     for (const table of tables) {
       const fields = new Map([...table.querySelectorAll(".attempt-table-column-header")]
-        .map((header) => [text(header), text(header.parentElement?.parentElement?.querySelector(".attempt-table-cell"))]));
-      if (fields.get("Status")) {
+        .map((header) => [text(header).toLowerCase(), text(header.parentElement?.parentElement?.querySelector(".attempt-table-cell"))]));
+      if (fields.get("status")) {
         records.push({
-          evidence: "assessment_attempt", status: fields.get("Status"),
-          attempt: fields.get("Attempt") ?? "", modifiedAt: fields.get("Last Modified") ?? "",
+          evidence: "assessment_attempt", status: fields.get("status"),
+          attempt: fields.get("attempt") ?? "", modifiedAt: fields.get("last modified") ?? "",
         });
       }
     }

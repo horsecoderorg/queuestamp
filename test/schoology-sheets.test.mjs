@@ -182,7 +182,7 @@ test("assignment detail candidates dedupe preview and direct URLs without includ
 });
 
 test("assessment last-modified time is separate from the submission timestamp", () => {
-  const fields = [["Attempt", "1"], ["Status", "Submitted"], ["Last Modified", "Dec 12, 2026 8:15 am"]];
+  const fields = [["ATTEMPT", "1"], ["STATUS", "Submitted"], ["LAST MODIFIED", "Dec 12, 2026 8:15 am"]];
   const article = { querySelectorAll: () => headers };
   const headers = fields.map(([label, value]) => ({
     textContent: label, closest: () => article,
@@ -197,6 +197,27 @@ test("assessment last-modified time is separate from the submission timestamp", 
       evidence: "assessment_attempt", status: "Submitted", attempt: "1", modifiedAt: "Dec 12, 2026 8:15 am",
     }] });
     assert.deepEqual(readAssignmentSubmission("Other"), { wrongStudent: true });
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test("the classic receipt keeps its timestamp when the label and dialog text run together", () => {
+  const revision = { textContent: "Assignment submittedOpens a dialog" };
+  const link = { querySelector: (name) => name === ".revision-num" ? revision : { textContent: "Late" } };
+  const row = {
+    querySelector: () => link,
+    querySelectorAll: () => [{ textContent: "Dec 12, 2026 at 8:15 am" }],
+  };
+  globalThis.document = {
+    querySelector: (selector) => selector === "#child-session-banner"
+      ? { textContent: "Student" } : { querySelectorAll: () => [row] },
+  };
+  try {
+    assert.deepEqual(readAssignmentSubmission("Student"), { records: [{
+      evidence: "assignment_submission", status: "Submitted",
+      timeliness: "Late", submittedAt: "Dec 12, 2026 at 8:15 am",
+    }] });
   } finally {
     delete globalThis.document;
   }
