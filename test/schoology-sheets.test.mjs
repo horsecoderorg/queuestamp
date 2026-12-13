@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { collectDashboard, joinDashboardRows, readParentActivity } from "../personal/schoology/activity.mjs";
 import { saveSnapshot } from "../personal/schoology/sheets.mjs";
-import { readAssignmentSubmission, submissionCandidates } from "../personal/schoology/submissions.mjs";
+import { collectAssignmentSubmissions, readAssignmentSubmission, submissionCandidates } from "../personal/schoology/submissions.mjs";
 
 test("dashboard rows link only to a unique assignment for the same student", () => {
   const report = {
@@ -220,5 +220,36 @@ test("the classic receipt keeps its timestamp when the label and dialog text run
     }] });
   } finally {
     delete globalThis.document;
+  }
+});
+
+test("a recent assessment that stays blank in the background is retried and returns to the Grade Report", async (t) => {
+  let clock = 0;
+  t.mock.method(Date, "now", () => { clock += 9000; return clock; });
+  t.mock.method(globalThis, "setTimeout", (callback) => queueMicrotask(callback));
+  const events = [];
+  let created = 40;
+  let active = 10;
+  globalThis.chrome = {
+    tabs: {
+      create: async () => ({ id: ++created }),
+      get: async (id) => ({ url: "https://app.schoology.com/course/12/assessments/4", status: "complete", active: active === id }),
+      update: async (id) => { active = id; events.push(`activate:${id}`); },
+      remove: async (id) => { events.push(`remove:${id}`); },
+    },
+    scripting: {
+      executeScript: async ({ target }) => [{ result: target.tabId === 41 ? { pending: true }
+        : { records: [{ evidence: "assessment_attempt", status: "Submitted", modifiedAt: "Dec 12, 2026 9:00 am" }] } }],
+    },
+  };
+  try {
+    const rows = await collectAssignmentSubmissions({
+      submissions: [{ kind: "submitted", sourceUrl: "https://app.schoology.com/course/12/assessments/4", title: "Quiz" }],
+      dueItems: [],
+    }, "Student", 10);
+    assert.equal(rows[0].evidence, "assessment_attempt");
+    assert.deepEqual(events, ["remove:41", "activate:42", "activate:10", "remove:42"]);
+  } finally {
+    delete globalThis.chrome;
   }
 });

@@ -18,9 +18,14 @@ export function submissionCandidates(dashboard) {
     const target = assignmentTarget(row.sourceUrl);
     if (!target) continue;
     const candidate = { courseId: row.courseId, courseName: row.courseName,
-      assignmentId: row.assignmentId, title: row.title, sourceUrl: target.url };
+      assignmentId: row.assignmentId, title: row.title, sourceUrl: target.url,
+      hasActivity: row.kind === "submitted" || row.kind === "recently_completed" };
     const existing = items.get(target.item);
-    if (!existing || (!existing.assignmentId && candidate.assignmentId)) items.set(target.item, candidate);
+    if (!existing || (!existing.assignmentId && candidate.assignmentId)) {
+      items.set(target.item, { ...candidate, hasActivity: candidate.hasActivity || Boolean(existing?.hasActivity) });
+    } else if (candidate.hasActivity) {
+      existing.hasActivity = true;
+    }
   }
   return [...items.values()];
 }
@@ -66,9 +71,15 @@ export function readAssignmentSubmission(student) {
   return { pending: true };
 }
 
-async function readPage(item, student) {
+async function readPage(item, student, foregroundFrom) {
   const tab = await chrome.tabs.create({ url: item.sourceUrl, active: false });
+  let broughtForward = false;
   try {
+    if (foregroundFrom !== undefined) {
+      if (!(await chrome.tabs.get(foregroundFrom)).active) return null;
+      await chrome.tabs.update(tab.id, { active: true });
+      broughtForward = true;
+    }
     const deadline = Date.now() + 8500;
     let reachedAssignment = false;
     do {
@@ -86,35 +97,54 @@ async function readPage(item, student) {
     } while (Date.now() < deadline);
     return { records: [{ evidence: reachedAssignment ? "no_submission_fields_shown" : "page_unavailable" }] };
   } finally {
+    if (broughtForward && (await chrome.tabs.get(tab.id).catch(() => null))?.active) {
+      await chrome.tabs.update(foregroundFrom, { active: true }).catch(() => {});
+    }
     await chrome.tabs.remove(tab.id).catch(() => {});
   }
 }
 
-export async function collectAssignmentSubmissions(dashboard, student) {
+function sessionError(result) {
+  if (result.signedOut) {
+    return Object.assign(
+      new Error("Your Schoology session expired. Sign in again and retry. No snapshot was saved."),
+      { code: "schoology-sign-in" }
+    );
+  }
+  if (result.wrongStudent) return new Error("An assignment page showed a different student. No snapshot was saved.");
+  return null;
+}
+
+export async function collectAssignmentSubmissions(dashboard, student, sourceTabId) {
   const candidates = submissionCandidates(dashboard);
-  const rows = new Array(candidates.length);
+  const results = new Array(candidates.length);
   let next = 0;
   let fatal;
   async function worker() {
     while (!fatal && next < candidates.length) {
       const index = next++;
-      const item = candidates[index];
-      let result;
-      try {
-        result = await readPage(item, student);
-      } catch {
-        result = { records: [{ evidence: "page_unavailable" }] };
-      }
-      if (result.signedOut || result.wrongStudent) {
-        fatal = result.signedOut
-          ? Object.assign(new Error("Your Schoology session expired. Sign in again and retry. No snapshot was saved."), { code: "schoology-sign-in" })
-          : new Error("An assignment page showed a different student. No snapshot was saved.");
-        return;
-      }
-      rows[index] = result.records.map((record) => ({ ...item, ...record }));
+      const result = await readPage(candidates[index], student)
+        .catch(() => ({ records: [{ evidence: "page_unavailable" }] }));
+      fatal = sessionError(result) ?? fatal;
+      results[index] = result;
     }
   }
   await Promise.all(Array.from({ length: Math.min(3, candidates.length) }, worker));
   if (fatal) throw fatal;
-  return rows.flat();
+
+  for (const [index, result] of results.entries()) {
+    const item = candidates[index];
+    if (!item.hasActivity || sourceTabId === undefined ||
+        result.records[0]?.evidence !== "no_submission_fields_shown") continue;
+    const retry = await readPage(item, student, sourceTabId).catch(() => null);
+    if (!retry) continue;
+    const error = sessionError(retry);
+    if (error) throw error;
+    if (retry.records.some((record) => record.evidence === "assessment_attempt")) results[index] = retry;
+  }
+
+  return results.flatMap(({ records }, index) => {
+    const { hasActivity, ...item } = candidates[index];
+    return records.map((record) => ({ ...item, ...record }));
+  });
 }

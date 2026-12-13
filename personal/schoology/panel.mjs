@@ -208,7 +208,7 @@ sync.addEventListener("click", () => run("Reading the Schoology Grade Report…"
     const source = await collectDashboard();
     const dashboard = joinDashboardRows(source, result);
     status.textContent = "Checking submission details for recent and due work…";
-    const assignmentSubmissions = await collectAssignmentSubmissions(dashboard, result.student);
+    const assignmentSubmissions = await collectAssignmentSubmissions(dashboard, result.student, tab.id);
     ++sheetsCheck;
     try {
       await saveSnapshot(token, spreadsheetId, { ...result, ...dashboard, assignmentSubmissions });
