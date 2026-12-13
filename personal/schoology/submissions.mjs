@@ -11,7 +11,7 @@ function assignmentTarget(rawUrl) {
   return item ? { item, url: url.href } : null;
 }
 
-export function submissionCandidates(dashboard) {
+export function submissionCandidates(dashboard, report) {
   const items = new Map();
   for (const row of [...dashboard.submissions, ...dashboard.dueItems]) {
     if (row.status === "event") continue;
@@ -25,6 +25,21 @@ export function submissionCandidates(dashboard) {
       items.set(target.item, { ...candidate, hasActivity: candidate.hasActivity || Boolean(existing?.hasActivity) });
     } else if (candidate.hasActivity) {
       existing.hasActivity = true;
+    }
+  }
+  if (report) {
+    const captured = Date.parse(report.capturedAt);
+    const day = 86400000;
+    for (const row of report.assignments) {
+      const item = row.assignmentId.match(/^I-(\d+)$/)?.[1];
+      const dueDate = row.due.match(/^\d{1,2}\/\d{1,2}\/\d{2,4}(?=\s|$)/)?.[0];
+      const due = Date.parse(dueDate);
+      if (!item || items.has(item) || !(due >= captured - 15 * day && due <= captured + 7 * day)) continue;
+      if (row.score != null && row.status !== "Missing") continue;
+      items.set(item, {
+        courseId: row.courseId, courseName: row.courseName, assignmentId: row.assignmentId,
+        title: row.assignment, sourceUrl: `${host}/assignment/${item}`, hasActivity: false,
+      });
     }
   }
   return [...items.values()];
@@ -48,7 +63,11 @@ export function readAssignmentSubmission(student) {
         timeliness: text(link.querySelector(".submission-status")), submittedAt: timestamp,
       }];
     });
-    return { records: records.length ? records : [{ evidence: "no_submission_shown" }] };
+    if (records.length) return { records };
+    const explicit = /^not submitted[.!]?$/i.test(text(panel.querySelector(".submission-status")));
+    return { records: [explicit
+      ? { evidence: "explicit_submission_status", status: "Not submitted" }
+      : { evidence: "no_submission_shown" }] };
   }
 
   const tables = new Set([...document.querySelectorAll(".attempt-table-column-header")]
@@ -115,8 +134,8 @@ function sessionError(result) {
   return null;
 }
 
-export async function collectAssignmentSubmissions(dashboard, student, sourceTabId) {
-  const candidates = submissionCandidates(dashboard);
+export async function collectAssignmentSubmissions(dashboard, student, sourceTabId, report) {
+  const candidates = submissionCandidates(dashboard, report);
   const results = new Array(candidates.length);
   let next = 0;
   let fatal;
@@ -146,5 +165,39 @@ export async function collectAssignmentSubmissions(dashboard, student, sourceTab
   return results.flatMap(({ records }, index) => {
     const { hasActivity, ...item } = candidates[index];
     return records.map((record) => ({ ...item, ...record }));
+  });
+}
+
+
+export function summarizeAssignmentSubmissions(assignments, activity, details) {
+  const key = ({ courseId, assignmentId }) => `${courseId}:${assignmentId}`;
+  const signals = new Map();
+  const recordSignal = (row, rank, submissionStatus, submittedAt, submissionEvidence) => {
+    if (!row.assignmentId) return;
+    const id = key(row);
+    if ((signals.get(id)?.rank ?? -1) >= rank) return;
+    signals.set(id, { rank, submissionStatus, submittedAt, submissionEvidence });
+  };
+  for (const row of details) {
+    if (row.evidence === "assignment_submission") {
+      recordSignal(row, row.submittedAt ? 4 : 2, "submitted", row.submittedAt, row.evidence);
+    } else if (row.evidence === "assessment_attempt" && /^(submitted|graded)$/i.test(row.status)) {
+      recordSignal(row, 2, "submitted", "", row.evidence);
+    } else if (/^not submitted$/i.test(row.status)) {
+      recordSignal(row, 1, "not_submitted", "", row.evidence);
+    }
+  }
+  for (const row of activity) {
+    if (row.kind === "submitted") recordSignal(row, 3, "submitted", row.occurred, "submission_feed");
+  }
+  for (const row of activity) {
+    const signal = signals.get(key(row));
+    if (row.kind === "recently_completed" && signal?.submissionEvidence === "assignment_submission") {
+      row.receiptSubmittedAt = signal.submittedAt;
+    }
+  }
+  return assignments.map((row) => {
+    const { submissionStatus = "unknown", submittedAt, submissionEvidence } = signals.get(key(row)) ?? {};
+    return { ...row, submissionStatus, submittedAt, submissionEvidence };
   });
 }

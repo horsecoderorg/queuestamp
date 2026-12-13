@@ -12,7 +12,7 @@ export function readGradeReport() {
   }
 
   function points(element) {
-    const value = text(element).replace(/^\/\s*/, "");
+    const value = element.replace(/^\/\s*/, "");
     return /^-?(?:\d+\.?\d*|\.\d+)$/.test(value) ? Number(value) : null;
   }
 
@@ -63,6 +63,8 @@ export function readGradeReport() {
       }
       const period = parents.map((id) => byId.get(id)).find((parent) => parent.matches(".period-row"));
       const category = parents.map((id) => byId.get(id)).find((parent) => parent.matches(".category-row"));
+      const scoreAsShown = text(gradeCell.querySelector(".rounded-grade") ?? gradeCell.querySelector(".awarded-grade"));
+      const pointsPossibleAsShown = text(gradeCell.querySelector(".max-grade"));
       assignments.push({
         courseId, courseName,
         periodId: period?.dataset.id ?? "",
@@ -71,8 +73,9 @@ export function readGradeReport() {
         assignmentId: row.dataset.id,
         assignment: title,
         due: text(row.querySelector(".title-column .due-date")).replace(/^Due\s+/i, ""),
-        score: points(gradeCell.querySelector(".rounded-grade") ?? gradeCell.querySelector(".awarded-grade")),
-        pointsPossible: points(gradeCell.querySelector(".max-grade")),
+        score: points(scoreAsShown),
+        pointsPossible: points(pointsPossibleAsShown),
+        scoreAsShown, pointsPossibleAsShown,
         status: text(gradeCell.querySelector(".exception-text")),
         grade: text(gradeCell.querySelector(".awarded-grade")),
       });

@@ -1,6 +1,6 @@
 import { readGradeReport } from "./report.mjs";
 import { collectDashboard, joinDashboardRows } from "./activity.mjs";
-import { collectAssignmentSubmissions } from "./submissions.mjs";
+import { collectAssignmentSubmissions, summarizeAssignmentSubmissions } from "./submissions.mjs";
 import { createSpreadsheet, getLastSnapshotTime, saveSnapshot } from "./sheets.mjs";
 import { checkSchoologySession, formatLastSync, isGradeReport, schoologyOrigin } from "./status.mjs";
 
@@ -208,10 +208,19 @@ sync.addEventListener("click", () => run("Reading the Schoology Grade Report…"
     const source = await collectDashboard();
     const dashboard = joinDashboardRows(source, result);
     status.textContent = "Checking submission details for recent and due work…";
-    const assignmentSubmissions = await collectAssignmentSubmissions(dashboard, result.student, tab.id);
+    const assignmentSubmissions = await collectAssignmentSubmissions(dashboard, result.student, tab.id, result);
+    const assignments = summarizeAssignmentSubmissions(result.assignments, dashboard.submissions, assignmentSubmissions);
+    const syncStatus = [...dashboard.syncStatus,
+      { source: "grade_report_assignments", state: "observed", rowCount: assignments.length },
+      { source: "course_grades", state: "observed", rowCount: result.grades.length,
+        note: `${result.grades.filter(({ grade }) => grade).length} grade values shown` },
+      { source: "assignment_details", state: assignmentSubmissions.length ? "sampled" : "not_observed",
+        rowCount: assignmentSubmissions.length,
+        note: `${assignments.filter(({ submissionStatus }) => submissionStatus === "submitted").length} Grade Report assignments with positive submission evidence` },
+    ];
     ++sheetsCheck;
     try {
-      await saveSnapshot(token, spreadsheetId, { ...result, ...dashboard, assignmentSubmissions });
+      await saveSnapshot(token, spreadsheetId, { ...result, ...dashboard, assignments, assignmentSubmissions, syncStatus });
     } catch (error) {
       showSheetsError(error);
       throw error;
@@ -219,7 +228,8 @@ sync.addEventListener("click", () => run("Reading the Schoology Grade Report…"
     connectionStatus("schoology-sheets", "ready", "Connected");
     await rememberSnapshot(result.capturedAt);
     const counts = `Saved ${result.courseCount} courses, ${result.assignments.length} assignments, ${dashboard.submissions.length} activity items, ${dashboard.dueItems.length} due items, and ${assignmentSubmissions.length} assignment submission observations.`;
-    return source.activityIncomplete ? `${counts} The submission feed did not finish loading. Activity includes only Recently Completed items.` : counts;
+    return syncStatus.some(({ state }) => state === "not_observed" || state === "empty_unconfirmed")
+      ? `${counts} Check Sync Status for sources that could not be confirmed.` : counts;
   });
 }));
 

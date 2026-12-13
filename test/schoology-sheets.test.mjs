@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { collectDashboard, joinDashboardRows, readParentActivity } from "../personal/schoology/activity.mjs";
 import { saveSnapshot } from "../personal/schoology/sheets.mjs";
-import { collectAssignmentSubmissions, readAssignmentSubmission, submissionCandidates } from "../personal/schoology/submissions.mjs";
+import { collectAssignmentSubmissions, readAssignmentSubmission, submissionCandidates, summarizeAssignmentSubmissions } from "../personal/schoology/submissions.mjs";
 
 test("dashboard rows link only to a unique assignment for the same student", () => {
   const report = {
     student: "Student",
+    capturedAt: "2026-12-12T00:00:00Z",
     grades: [{ courseId: "11", courseName: "Sample class" }],
     assignments: [
       { courseId: "11", assignmentId: "I-1", assignment: "Task" },
@@ -21,13 +22,18 @@ test("dashboard rows link only to a unique assignment for the same student", () 
       { courseId: "", sourceUrl: "https://app.schoology.com/assignment/1", title: "Different label" },
       { courseId: "11", sourceUrl: "https://app.schoology.com/course/11/preview/98/parent", title: "Duplicate title" },
       { courseId: "11", sourceUrl: "https://app.schoology.com/course/11/preview/98/parent?url=assignment%2F3", title: "Duplicate title" },
+      { courseId: "11", sourceUrl: "https://app.schoology.com/course/11/preview/98/parent?url=assignment%2F4", title: "Dashboard-only", status: "upcoming", dueAt: "2027-01-01T00:00:00Z" },
+      { courseId: "11", sourceUrl: "https://app.schoology.com/assignment/4", title: "Dashboard-only", status: "overdue", dueAt: "2027-01-01T00:00:00Z" },
     ],
   };
   const joined = joinDashboardRows(dashboard, report);
   assert.equal(joined.submissions[0].assignmentId, "I-1");
   assert.deepEqual(joined.dueItems.map(({ courseId, assignmentId }) => [courseId, assignmentId]), [
-    ["11", "I-1"], ["11", ""], ["11", "I-3"],
+    ["11", "I-1"], ["11", ""], ["11", "I-3"], ["11", "I-4"], ["11", "I-4"],
   ]);
+  assert.equal(joined.dueItems[3].assignmentIdSource, "schoology_url");
+  assert.ok(joined.dueItems.slice(3).every((row) => row.onBothLists === "yes"));
+  assert.equal(joined.dueItems[4].dueConflict, "future_due_overdue");
   assert.throws(() => joinDashboardRows({ ...dashboard, student: "Other student" }, report), /different students/);
 });
 
@@ -38,8 +44,12 @@ test("the first dashboard sync adds its new tabs and all rows in an atomic reque
     { properties: { title: "Assignments", sheetId: 2 } },
     { properties: { title: "Notes", sheetId: 3 } },
   ] };
-  t.mock.method(globalThis, "fetch", async (_url, request) => {
+  t.mock.method(globalThis, "fetch", async (url, request) => {
     calls.push(request);
+    if (url.includes("/values:batchGet")) return new Response(JSON.stringify({ valueRanges: [{ values: [[
+      "snapshot_id", "captured_at_utc", "course_id", "course", "grading_period_id", "grading_period", "category",
+      "assignment_id", "assignment", "due_as_shown", "points_earned", "points_possible", "status_as_shown", "grade_as_shown",
+    ]] }] }));
     return new Response(JSON.stringify(request.method === "GET" ? existing : {}));
   });
 
@@ -52,12 +62,13 @@ test("the first dashboard sync adds its new tabs and all rows in an atomic reque
     assignmentSubmissions: [{ courseId: "11", assignmentId: "I-1", evidence: "assignment_submission", submittedAt: "Dec 12, 2026 at 8:15 am" }],
   });
 
-  assert.deepEqual(calls.map((call) => call.method), ["GET", "POST"]);
-  const { requests } = JSON.parse(calls[1].body);
+  assert.deepEqual(calls.map((call) => call.method), ["GET", "GET", "POST"]);
+  const { requests } = JSON.parse(calls[2].body);
   const tabs = requests.filter((r) => r.addSheet).map((r) => r.addSheet.properties);
-  assert.deepEqual(tabs.map(({ title, sheetId }) => [title, sheetId]), [["Submission Activity", 4], ["Upcoming and Overdue", 5], ["Assignment Submissions", 6]]);
+  assert.deepEqual(tabs.map(({ title, sheetId }) => [title, sheetId]), [["Submission Activity", 4], ["Upcoming and Overdue", 5], ["Assignment Submissions", 6], ["Sync Status", 7]]);
+  assert.equal(requests.find((r) => r.updateCells).updateCells.start.columnIndex, 14);
   const writes = requests.filter((r) => r.appendCells).map((r) => r.appendCells);
-  assert.deepEqual(writes.map(({ sheetId, rows }) => [sheetId, rows.length]), [[1, 1], [2, 1], [4, 2], [5, 1], [6, 2]]);
+  assert.deepEqual(writes.map(({ sheetId, rows }) => [sheetId, rows.length]), [[1, 1], [2, 1], [4, 2], [5, 1], [6, 2], [7, 1]]);
   const first = (row) => row.values[0].userEnteredValue.stringValue;
   assert.equal(first(writes[2].rows[0]), "snapshot_id");
   assert.equal(first(writes[3].rows[0]), "snapshot_id");
@@ -178,7 +189,10 @@ test("assignment detail candidates dedupe preview and direct URLs without includ
       { title: "Task", sourceUrl: "https://app.schoology.com/assignment/334", assignmentId: "I-334", status: "overdue" },
       { title: "Calendar", sourceUrl: "https://app.schoology.com/assignment/8", status: "event" },
     ],
-  }).map(({ assignmentId }) => assignmentId), ["I-334"]);
+  }, {
+    capturedAt: "2026-12-13T21:00:00Z",
+    assignments: [{ courseId: "11", assignmentId: "I-335", assignment: "Off the dashboard", due: "12/14/26 3:00pm" }],
+  }).map(({ assignmentId }) => assignmentId), ["I-334", "I-335"]);
 });
 
 test("assessment last-modified time is separate from the submission timestamp", () => {
@@ -251,5 +265,47 @@ test("a recent assessment that stays blank in the background is retried and retu
     assert.deepEqual(events, ["remove:41", "activate:42", "activate:10", "remove:42"]);
   } finally {
     delete globalThis.chrome;
+  }
+});
+
+test("assignment summaries prefer receipts and preserve unknown when dashboard evidence is absent", () => {
+  const item = { courseId: "11", assignmentId: "I-1" };
+  const unknown = { ...item, assignmentId: "I-2" };
+  const activity = [
+    { ...item, kind: "submitted", occurred: "Dec 12 at 12:30 pm" },
+    { ...item, kind: "recently_completed" },
+    { ...unknown, kind: "recently_completed" },
+  ];
+  const submittedAt = "Dec 12, 2026 at 12:28 pm";
+  const rows = summarizeAssignmentSubmissions([item, unknown], activity, [
+    { ...item, evidence: "assignment_submission", submittedAt },
+    { ...unknown, evidence: "no_submission_shown" },
+  ]);
+  assert.equal(rows[0].submittedAt, submittedAt);
+  assert.equal(rows[0].submissionStatus, "submitted");
+  assert.equal(rows[1].submissionStatus, "unknown");
+  assert.equal(activity[1].receiptSubmittedAt, submittedAt);
+  assert.equal(activity[1].occurred, undefined);
+  assert.equal(activity[2].receiptSubmittedAt, undefined);
+});
+
+test("dashboard coverage distinguishes a missing overdue widget from an explicit empty list", () => {
+  const oldLocation = globalThis.location;
+  const oldDocument = globalThis.document;
+  globalThis.location = { origin: "https://app.schoology.com", pathname: "/parent/home" };
+  const roots = new Map([
+    ["#child-session-banner", { textContent: "Student" }],
+    ["#todo aside", {}],
+    ["#upcoming-events", { querySelectorAll: (selector) =>
+      selector.startsWith(".empty") ? [{ textContent: "No upcoming events" }] : [] }],
+  ]);
+  globalThis.document = { querySelector: (selector) => roots.get(selector), querySelectorAll: () => [] };
+  try {
+    const { syncStatus } = readParentActivity();
+    assert.equal(syncStatus.find(({ source }) => source === "overdue").state, "not_observed");
+    assert.equal(syncStatus.find(({ source }) => source === "event").state, "explicit_empty");
+  } finally {
+    globalThis.location = oldLocation;
+    globalThis.document = oldDocument;
   }
 });

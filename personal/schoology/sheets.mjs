@@ -15,7 +15,11 @@ const tabs = [
       ["grading_period", "period"], ["category", "category"], ["assignment_id", "assignmentId"],
       ["assignment", "assignment"], ["due_as_shown", "due"], ["points_earned", "score"],
       ["points_possible", "pointsPossible"], ["status_as_shown", "status"], ["grade_as_shown", "grade"],
+      ["submission_status", "submissionStatus"], ["submitted_at_as_shown", "submittedAt"],
+      ["submission_evidence", "submissionEvidence"], ["points_earned_as_shown", "scoreAsShown"],
+      ["points_possible_as_shown", "pointsPossibleAsShown"],
     ],
+    priorWidth: 14,
     source: "assignments",
   },
   {
@@ -24,7 +28,9 @@ const tabs = [
       ["course_id", "courseId"], ["course", "courseName"], ["assignment_id", "assignmentId"],
       ["item", "title"], ["activity_type", "kind"], ["activity_id", "eventId"],
       ["occurred_as_shown", "occurred"], ["schoology_url", "sourceUrl"],
+      ["assignment_id_source", "assignmentIdSource"], ["receipt_submitted_at_as_shown", "receiptSubmittedAt"],
     ],
+    priorWidth: 10,
     source: "submissions",
   },
   {
@@ -33,7 +39,10 @@ const tabs = [
       ["course_id", "courseId"], ["course", "courseName"], ["assignment_id", "assignmentId"],
       ["item", "title"], ["schoology_status", "status"], ["due_at_utc", "dueAt"],
       ["due_as_shown", "dueText"], ["schoology_url", "sourceUrl"],
+      ["assignment_id_source", "assignmentIdSource"], ["on_both_lists", "onBothLists"],
+      ["due_conflict", "dueConflict"], ["overdue_due_label_as_shown", "overdueDueLabel"],
     ],
+    priorWidth: 10,
     source: "dueItems",
   },
   {
@@ -45,6 +54,11 @@ const tabs = [
       ["attempt", "attempt"], ["last_modified_as_shown", "modifiedAt"], ["schoology_url", "sourceUrl"],
     ],
     source: "assignmentSubmissions",
+  },
+  {
+    title: "Sync Status", id: 6,
+    columns: [["source", "source"], ["state", "state"], ["row_count", "rowCount"], ["note", "note"]],
+    source: "syncStatus",
   },
 ];
 
@@ -108,7 +122,14 @@ export async function saveSnapshot(token, spreadsheetId, snapshot) {
   const snapshotId = crypto.randomUUID();
   const requests = [];
 
-  for (const { id, title, source, columns } of tabs) {
+  const migrating = tabs.filter(({ priorWidth, title }) => priorWidth && existing.has(title));
+  let headers = [];
+  if (migrating.length) {
+    const query = migrating.map(({ title }) => `ranges=${encodeURIComponent(`'${title}'!1:1`)}`).join("&");
+    ({ valueRanges: headers = [] } = await sheetsRequest(token, `${path}/values:batchGet?${query}`));
+  }
+
+  for (const { id, title, source, columns, priorWidth } of tabs) {
     let sheetId = existing.get(title);
     const rows = [];
     if (sheetId === undefined) {
@@ -118,9 +139,22 @@ export async function saveSnapshot(token, spreadsheetId, snapshot) {
       usedIds.add(sheetId);
       requests.push({ addSheet: { properties: { sheetId, title, gridProperties: { frozenRowCount: 1 } } } });
       rows.push(header(columns));
+    } else if (priorWidth) {
+      const expected = ["snapshot_id", "captured_at_utc", ...columns.map(([name]) => name)];
+      const actual = headers[migrating.findIndex((tab) => tab.title === title)]?.values?.[0] ?? [];
+      if (actual.length < priorWidth || expected.some((name, i) =>
+        i < priorWidth ? actual[i] !== name : actual[i] && actual[i] !== name)) {
+        throw new Error(`The "${title}" headers changed. No snapshot was saved.`);
+      }
+      if (expected.some((name, i) => actual[i] !== name)) {
+        requests.push({ updateCells: {
+          start: { sheetId, rowIndex: 0, columnIndex: priorWidth },
+          rows: [cells(expected.slice(priorWidth))], fields: "userEnteredValue",
+        } });
+      }
     }
 
-    for (const row of snapshot[source]) {
+    for (const row of snapshot[source] ?? []) {
       rows.push(cells([snapshotId, snapshot.capturedAt, ...columns.map(([, key]) => row[key])]));
     }
     if (rows.length) requests.push({ appendCells: { sheetId, rows, fields: "userEnteredValue" } });

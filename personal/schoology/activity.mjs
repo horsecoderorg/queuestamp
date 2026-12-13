@@ -12,10 +12,12 @@ export function readParentActivity() {
   const todo = document.querySelector("#todo aside");
   if (!student || !todo) return { pending: "the signed-in parent dashboard" };
 
-  const overdue = todo.querySelector(".s-parent-overdue-submissions");
-  if (overdue && !overdue.querySelector(".ng-binding, .upcoming-list")) {
-    return { pending: "Schoology's overdue list" };
-  }
+  const emptyText = /^no (?:upcoming|overdue|recently completed|recent|activity|events|submissions|messages|items)\b/i;
+  const coverage = (source, root, rowCount, empty = false) => ({
+    source, rowCount, state: rowCount ? "observed" : empty ? "explicit_empty" :
+      root ? "empty_unconfirmed" : "not_observed",
+  });
+  const syncStatus = [];
 
   function itemLink(anchor) {
     if (!anchor) return null;
@@ -32,7 +34,8 @@ export function readParentActivity() {
   }
 
   const submissions = [];
-  for (const row of activity?.querySelectorAll(".s-edge-feed > li[id^='edge-assoc-']") ?? []) {
+  const feedRows = [...activity?.querySelectorAll(".s-edge-feed > li[id^='edge-assoc-']") ?? []];
+  for (const row of feedRows) {
     if (!row.querySelector(".s-edge-type-grade-item-submit-parent")) continue;
     const link = itemLink(row.querySelector(".edge-sentence a[href*='/preview/'], .edge-sentence a[href^='/assignment/']"));
     if (!link?.title) continue;
@@ -41,13 +44,22 @@ export function readParentActivity() {
     });
   }
 
+  const feedEmpty = [...activity?.querySelectorAll(".empty, .no-messages") ?? []].some((el) => emptyText.test(text(el)));
+  const feedStatus = coverage("submission_feed", feedRows.length || feedEmpty ? activity : null,
+    submissions.length, feedEmpty);
+  if (feedRows.length) feedStatus.state = "observed";
+  const times = submissions.map(({ occurred }) => occurred).filter(Boolean);
+  feedStatus.note = `${feedRows.length} total feed rows. Visible submission times (newest to oldest): ${times[0] || "none"}${times.length > 1 ? ` through ${times.at(-1)}` : ""}. No published history window.`;
+  syncStatus.push(feedStatus);
   const dueItems = [];
   for (const [selector, status] of [
     [".upcoming-submissions-wrapper", "upcoming"],
-    [".overdue-submissions-wrapper", "overdue"],
+    [".overdue-submissions, .overdue-submissions-wrapper, .s-parent-overdue-submissions", "overdue"],
     ["#upcoming-events", "event"],
   ]) {
-    for (const row of document.querySelectorAll(`${selector} .upcoming-event-block`)) {
+    const root = document.querySelector(selector);
+    const before = dueItems.length;
+    for (const row of root?.querySelectorAll(".upcoming-event-block") ?? []) {
       const eventTitle = row.querySelector(".event-title");
       const link = itemLink(eventTitle?.querySelector("a[href]"));
       const title = link?.title || text(eventTitle?.firstElementChild) || text(eventTitle);
@@ -60,20 +72,31 @@ export function readParentActivity() {
           text([...row.querySelectorAll(".event-subtitle")].at(1)),
         dueAt: seconds > 0 && Number.isFinite(date.getTime()) ? date.toISOString() : "",
         dueText: text(row.querySelector(".event-subtitle")),
+        overdueDueLabel: status === "overdue"
+          ? row.querySelector("img[alt*='Overdue Warning']")?.getAttribute("alt")?.replace(/^Overdue Warning\s*/i, "") ?? ""
+          : "",
       });
     }
+    const empty = [...root?.querySelectorAll(".empty, .no-messages, .upcoming-list-empty, .ng-binding") ?? []]
+      .some((el) => emptyText.test(text(el)));
+    syncStatus.push(coverage(status, root, dueItems.length - before, empty));
   }
 
-  const submittedLinks = new Set(submissions.map((row) => row.sourceUrl));
+  const completedRoot = document.querySelector(".recently-completed-wrapper");
+  const completedLinks = new Set();
+  const beforeCompleted = submissions.length;
   for (const row of document.querySelectorAll(".recently-completed-title")) {
     const link = itemLink(row.querySelector("a[href]"));
-    if (!link?.title || submittedLinks.has(link.sourceUrl)) continue;
-    submittedLinks.add(link.sourceUrl);
+    if (!link?.title || completedLinks.has(link.sourceUrl)) continue;
+    completedLinks.add(link.sourceUrl);
     submissions.push({ ...link, eventId: "", kind: "recently_completed", occurred: "" });
   }
+  const completedEmpty = [...completedRoot?.querySelectorAll(".empty, .no-messages") ?? []]
+    .some((el) => emptyText.test(text(el)));
+  syncStatus.push(coverage("recently_completed", completedRoot, submissions.length - beforeCompleted, completedEmpty));
   return {
-    student, submissions, dueItems,
-    activityLoaded: Boolean(activity?.querySelector(".s-edge-feed > li[id^='edge-assoc-'], .empty, .no-messages")),
+    student, submissions, dueItems, syncStatus,
+    activityLoaded: Boolean(feedRows.length || feedEmpty),
     activeView: text(document.querySelector(".s-js-parent-page-select.active")),
   };
 }
@@ -86,7 +109,7 @@ export function joinDashboardRows(dashboard, report) {
   function linkAssignment(row) {
     const url = row.sourceUrl ? new URL(row.sourceUrl) : null;
     const destination = url?.searchParams.get("url") ?? url?.pathname ?? "";
-    const directItem = destination.match(/(?:^|\/)assignment\/(\d+)\/?$/)?.[1];
+    const directItem = destination.match(/(?:^|\/)(?:assignment|assessments)\/(\d+)(?:\/info)?\/?$/)?.[1];
     const candidates = report.assignments.filter((a) => directItem
       ? (!row.courseId || a.courseId === row.courseId) && a.assignmentId === `I-${directItem}`
       : Boolean(row.courseId) && a.courseId === row.courseId && a.assignment === row.title);
@@ -94,14 +117,22 @@ export function joinDashboardRows(dashboard, report) {
     const courseId = match?.courseId || row.courseId;
     return {
       ...row, courseId, courseName: names.get(courseId) || row.courseName || "",
-      assignmentId: match?.assignmentId ?? "",
+      assignmentId: match?.assignmentId ?? (directItem ? `I-${directItem}` : ""),
+      assignmentIdSource: match ? "grade_report" : directItem ? "schoology_url" : "",
     };
   }
 
-  return {
-    submissions: dashboard.submissions.map(linkAssignment),
-    dueItems: dashboard.dueItems.map(linkAssignment),
-  };
+  const dueItems = dashboard.dueItems.map(linkAssignment);
+  const key = (row) => row.assignmentId ? `${row.courseId}:${row.assignmentId}` : null;
+  const upcoming = new Set(dueItems.filter((row) => row.status === "upcoming").map(key).filter(Boolean));
+  const overdue = new Set(dueItems.filter((row) => row.status === "overdue").map(key).filter(Boolean));
+  for (const row of dueItems) {
+    if (row.status === "event") continue;
+    row.onBothLists = upcoming.has(key(row)) && overdue.has(key(row)) ? "yes" : "";
+    row.dueConflict = row.status === "overdue" && Date.parse(row.dueAt) > Date.parse(report.capturedAt)
+      ? "future_due_overdue" : "";
+  }
+  return { submissions: dashboard.submissions.map(linkAssignment), dueItems, syncStatus: dashboard.syncStatus };
 }
 
 async function selectDashboardView(label) {
@@ -141,9 +172,10 @@ export async function collectDashboard() {
         if (!result) throw new Error("Chrome could not run the dashboard reader. No snapshot was saved.");
         if (result.pending) {
           waitingFor = result.pending;
-        } else if (result.activityLoaded) {
-          return result;
         } else {
+          const dueReady = result.syncStatus?.filter(({ source }) => ["upcoming", "overdue"].includes(source))
+            .every(({ state }) => state === "observed" || state === "explicit_empty") ?? true;
+          if (result.activityLoaded && dueReady) return result;
           if (startedActivity === null) {
             startedActivity = Date.now();
             if (result.activeView === "Enrollments") {
@@ -154,7 +186,7 @@ export async function collectDashboard() {
             }
           }
           if (Date.now() >= Math.min(startedActivity + 5000, deadline - 250)) {
-            return { ...result, activityIncomplete: true };
+            return result;
           }
         }
       }
