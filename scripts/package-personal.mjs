@@ -25,7 +25,7 @@ try {
   await cp(feature, join(extension, "schoology"), { recursive: true });
   const manifestPath = join(extension, "manifest.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  manifest.version_name = `${manifest.version} + Schoology activity r2`;
+  manifest.version_name = `${manifest.version} + Schoology panel`;
   manifest.host_permissions.push("https://sheets.googleapis.com/*");
   manifest.optional_host_permissions.push("https://app.schoology.com/*");
   manifest.oauth2 = {
@@ -37,11 +37,28 @@ try {
   const panelPath = join(extension, "panel.html");
   const panel = await readFile(panelPath, "utf8");
   const section = await readFile(join(feature, "panel.html"), "utf8");
-  const slot = '    <div class="connections"';
-  if (!panel.includes(slot)) throw new Error("QueueStamp's panel layout changed.");
+  const publishingStart = '    <div class="connections"';
+  const settingsButton = panel.match(/^ {6}<button id="settings-button"[^\n]+/m)?.[0];
+  const panelEnd = "  </main>";
+  if (!settingsButton || !panel.includes(publishingStart) || !panel.includes(panelEnd)) {
+    throw new Error("QueueStamp's panel layout changed.");
+  }
+  const publishingTools = [
+    '    <section id="publishing-panel" role="tabpanel" aria-labelledby="publishing-tab">',
+    '      <div class="publishing-tools">',
+    settingsButton.replace('class="secondary"', 'class="text-button"').replace('>Settings<', '>Publishing settings<'),
+    '      </div>',
+  ].join("\n");
+  const assets = [
+    '  <link rel="stylesheet" href="schoology/panel.css">',
+    '  <script type="module" src="schoology/navigation.mjs"></script>',
+    '  <script type="module" src="schoology/panel.mjs"></script>',
+  ].join("\n");
   await writeFile(panelPath, panel
-    .replace("</head>", '  <script type="module" src="schoology/panel.mjs"></script>\n</head>')
-    .replace(slot, section + slot));
+    .replace("</head>", `${assets}\n</head>`)
+    .replace(`${settingsButton}\n`, "")
+    .replace(publishingStart, `${section}${publishingTools}\n${publishingStart}`)
+    .replace(panelEnd, `    </section>\n${panelEnd}`));
   await unlink(join(extension, "schoology", "panel.html"));
 
   // Build a fresh archive and refuse to overwrite an existing download.

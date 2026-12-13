@@ -94,7 +94,8 @@ The packager leaves out tests, source maps, dotfiles, `node_modules`, and local 
 
 ## Schoology in an unpacked personal build
 
-The personal ZIP includes **Sync Schoology** in the QueueStamp side panel.
+The personal ZIP has **X Publishing** and **Schoology** tabs in the QueueStamp
+side panel. The panel remembers the last selected tab.
 It appends the active Schoology parent Grade Report and the child's
 parent dashboard to one private Google Sheet. **Course Grades**,
 **Assignments**, **Submission Activity**, and **Upcoming and Overdue** share
@@ -113,8 +114,8 @@ Unzip and copy the contents of the included `QueueStamp` folder into the
 current unpacked install folder, then reload QueueStamp on
 `chrome://extensions`. The package uses QueueStamp's existing extension key.
 
-In the side panel, choose **Connect Google Sheets** once. Open your child's
-Schoology Grade Report and click **Sync Schoology**. Chrome may ask for
+In the **Schoology** tab, choose **Connect Google Sheets** once. Use **Open
+Grade Report** to open your child's report, then click **Sync Schoology**. Chrome may ask for
 Schoology access on the first sync. The side panel shows the save result and
 links to the Sheet. The Grade Report determines which assignments and grades
 are captured. The dashboard capture includes submission entries in the recent activity

@@ -4,7 +4,11 @@ import { createSpreadsheet, saveSnapshot } from "./sheets.mjs";
 
 const origin = "https://app.schoology.com/*";
 const sheetKey = "schoologySpreadsheetId";
+const setup = document.querySelector("#schoology-setup");
+const connected = document.querySelector("#schoology-connected");
+const connection = document.querySelector("#schoology-connection");
 const connect = document.querySelector("#schoology-connect");
+const reconnect = document.querySelector("#schoology-reconnect");
 const sync = document.querySelector("#schoology-sync");
 const sheet = document.querySelector("#schoology-sheet");
 const status = document.querySelector("#schoology-status");
@@ -16,8 +20,10 @@ let busy = false;
 function render() {
   sync.disabled = busy || !spreadsheetId;
   connect.disabled = busy;
-  connect.textContent = spreadsheetId ? "Reconnect Google Sheets" : "Connect Google Sheets";
-  sheet.hidden = !spreadsheetId;
+  reconnect.disabled = busy;
+  setup.hidden = Boolean(spreadsheetId);
+  connected.hidden = !spreadsheetId;
+  connection.hidden = !spreadsheetId;
   if (spreadsheetId) {
     sheet.href = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}/edit`;
   }
@@ -26,11 +32,14 @@ function render() {
 async function run(message, action) {
   if (busy) return;
   busy = true;
+  status.hidden = false;
+  status.classList.remove("error");
   status.textContent = message;
   render();
   try {
     status.textContent = await action();
   } catch (error) {
+    status.classList.add("error");
     status.textContent = error.message || "The Schoology action failed.";
   } finally {
     busy = false;
@@ -38,7 +47,7 @@ async function run(message, action) {
   }
 }
 
-connect.addEventListener("click", () => run("Connecting to Google Sheets…", async () => {
+const connectSheets = () => run("Connecting to Google Sheets…", async () => {
   const { token } = await chrome.identity.getAuthToken({ interactive: true });
   if (!token) throw new Error("Google did not authorize the connection.");
 
@@ -49,8 +58,10 @@ connect.addEventListener("click", () => run("Connecting to Google Sheets…", as
       await chrome.storage.local.set({ [sheetKey]: spreadsheetId });
     }
   });
-  return "Open your child’s Grade Report and click Sync Schoology.";
-}));
+  return "Google Sheets connected.";
+});
+connect.addEventListener("click", connectSheets);
+reconnect.addEventListener("click", connectSheets);
 
 sync.addEventListener("click", () => run("Reading the Schoology Grade Report…", async () => {
   if (!await chrome.permissions.request({ origins: [origin] })) {

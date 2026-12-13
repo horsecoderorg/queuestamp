@@ -1,0 +1,63 @@
+.workflow-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--inset);
+}
+
+.workflow-tabs button {
+  min-width: 0;
+  min-height: 36px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  text-align: center;
+}
+
+.workflow-tabs button:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.workflow-tabs button[aria-selected="true"] {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--accent-ink);
+  box-shadow: 0 1px 2px #102b3212;
+  font-weight: 720;
+}
+
+.publishing-tools {
+  display: flex;
+  justify-content: flex-end;
+  margin: -7px 0 7px;
+}
+
+.schoology-card .actions {
+  gap: 8px;
+}
+
+.schoology-card .button.secondary {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.schoology-card .button.secondary:hover {
+  border-color: var(--input-line);
+  background: var(--inset);
+}
+
+.schoology-sheet-link {
+  margin-top: 12px;
+  font-size: .88rem;
+}
+
+.schoology-status {
+  margin: 12px 0 0;
+  overflow-wrap: anywhere;
+}
