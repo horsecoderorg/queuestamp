@@ -17,7 +17,8 @@ export function readGradeReport() {
   }
 
   const courses = [...document.querySelectorAll(".gradebook-course[id^='s-js-gradebook-course-']")];
-  if (!document.querySelector("#child-session-banner") || !courses.length) {
+  const banner = document.querySelector("#child-session-banner");
+  if (!banner || !courses.length) {
     throw new Error("Open a student's Grade Report in the signed-in parent view.");
   }
 
@@ -77,5 +78,5 @@ export function readGradeReport() {
       });
     }
   }
-  return { capturedAt: new Date().toISOString(), courseCount: courses.length, grades, assignments };
+  return { student: text(banner), capturedAt: new Date().toISOString(), courseCount: courses.length, grades, assignments };
 }

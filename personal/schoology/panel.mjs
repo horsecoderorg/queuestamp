@@ -1,4 +1,5 @@
 import { readGradeReport } from "./report.mjs";
+import { collectDashboard, joinDashboardRows } from "./activity.mjs";
 import { createSpreadsheet, saveSnapshot } from "./sheets.mjs";
 
 const origin = "https://app.schoology.com/*";
@@ -74,8 +75,10 @@ sync.addEventListener("click", () => run("Reading the Schoology Grade Report…"
     func: readGradeReport,
   });
   if (!result) throw new Error("The Grade Report could not be read. Reload it and try again.");
-  await saveSnapshot(token, spreadsheetId, result);
-  return `Saved ${result.courseCount} courses and ${result.assignments.length} assignments.`;
+  status.textContent = "Reading student activity and upcoming work…";
+  const dashboard = joinDashboardRows(await collectDashboard(), result);
+  await navigator.locks.request(sheetKey, () => saveSnapshot(token, spreadsheetId, { ...result, ...dashboard }));
+  return `Saved ${result.courseCount} courses, ${result.assignments.length} assignments, ${dashboard.submissions.length} activity items, and ${dashboard.dueItems.length} due items.`;
 }));
 
 render();
