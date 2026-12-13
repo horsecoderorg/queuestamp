@@ -1,3 +1,5 @@
+import { isSchoologySignIn } from "./status.mjs";
+
 // Runs in the background Schoology tab. Only visible-parent dashboard data is read.
 export function readParentActivity() {
   if (location.origin !== "https://app.schoology.com" || !/^\/(?:parent\/)?home\/?$/.test(location.pathname)) {
@@ -127,6 +129,11 @@ export async function collectDashboard() {
     let startedActivity = null;
     do {
       const current = await chrome.tabs.get(tab.id);
+      if (isSchoologySignIn(current.pendingUrl || current.url)) {
+        const error = new Error("Your Schoology session expired. Sign in again, reopen the Grade Report, and retry. No snapshot was saved.");
+        error.code = "schoology-sign-in";
+        throw error;
+      }
       if (current.status === "complete" && !current.pendingUrl &&
           /^https:\/\/app\.schoology\.com\/(?:parent\/)?home\/?(?:[?#]|$)/.test(current.url ?? "")) {
         const [{ result } = {}] = await chrome.scripting.executeScript({ target, func: readParentActivity });

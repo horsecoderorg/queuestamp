@@ -144,3 +144,24 @@ test("Schoology status does not infer a login from an open tab", async () => {
     delete globalThis.chrome;
   }
 });
+
+test("an expired dashboard session exits immediately and closes its temporary tab", async () => {
+  let closed = false;
+  globalThis.chrome = {
+    tabs: {
+      create: async () => ({ id: 42 }),
+      get: async () => ({ status: "loading", pendingUrl: "https://app.schoology.com/login?destination=parent/home" }),
+      remove: async (id) => {
+        assert.equal(id, 42);
+        closed = true;
+      },
+    },
+    scripting: { executeScript: () => assert.fail("Must not read the dashboard after a login redirect") },
+  };
+  try {
+    await assert.rejects(collectDashboard(), { code: "schoology-sign-in", message: /session expired/ });
+    assert.equal(closed, true);
+  } finally {
+    delete globalThis.chrome;
+  }
+});

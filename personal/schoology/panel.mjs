@@ -57,11 +57,11 @@ async function rememberSnapshot(timestamp, cache = true) {
   showLastSync();
 }
 
-async function refreshSchoology() {
+async function refreshSchoology(verify = false) {
   const request = ++schoologyCheck;
   let result;
   try {
-    result = await checkSchoologySession();
+    result = await checkSchoologySession({ verify });
   } catch {
     result = { state: "attention", message: "Could not check Schoology" };
   }
@@ -116,7 +116,7 @@ async function checkConnections() {
   checking = true;
   render();
   try {
-    await Promise.all([refreshSchoology(), refreshSheets()]);
+    await Promise.all([refreshSchoology(true), refreshSheets()]);
   } finally {
     checking = false;
     render();
@@ -146,6 +146,10 @@ async function run(message, action) {
   try {
     status.textContent = await action();
   } catch (error) {
+    if (error.code === "schoology-sign-in") {
+      ++schoologyCheck;
+      connectionStatus("schoology", "attention", "Sign in to Schoology");
+    }
     status.classList.add("error");
     status.textContent = error.message || "The Schoology action failed.";
   } finally {
