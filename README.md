@@ -117,8 +117,11 @@ Unzip and copy the contents of the included `QueueStamp` folder into the
 current unpacked install folder, then reload QueueStamp on
 `chrome://extensions`. The package uses QueueStamp's existing extension key.
 
-In the **Schoology** tab, choose **Connect Google Sheets** once. Use **Open
-Grade Report** to open your child's report, then click **Sync Schoology**.
+In the **Schoology** tab, choose **Connect Google Sheets** once. Click **Sync
+Schoology** to open or reuse the parent Grade Report. QueueStamp uses your
+existing Schoology session. If Schoology asks you to sign in or select your
+child, finish in the Schoology tab. Keep the QueueStamp side panel open and
+the sync resumes when the Grade Report is ready.
 The tab shows Schoology and Google Sheets status and the time of the latest
 successful snapshot. **Check status** refreshes the indicators without saving
 a snapshot. Chrome may ask for

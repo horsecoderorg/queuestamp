@@ -2,7 +2,7 @@ import { readGradeReport } from "./report.mjs";
 import { collectDashboard, joinDashboardRows } from "./activity.mjs";
 import { collectAssignmentSubmissions, summarizeAssignmentSubmissions } from "./submissions.mjs";
 import { createSpreadsheet, getLastSnapshotTime, saveSnapshot } from "./sheets.mjs";
-import { checkSchoologySession, formatLastSync, isGradeReport, schoologyOrigin } from "./status.mjs";
+import { checkSchoologySession, formatLastSync, isGradeReport, openSchoologyGradeReport, schoologyOrigin } from "./status.mjs";
 
 const sheetKey = "schoologySpreadsheetId";
 const lastSyncKey = "schoologyLastSync";
@@ -176,16 +176,10 @@ const connectSheets = () => run("Connecting to Google Sheets…", async () => {
 connect.addEventListener("click", connectSheets);
 reconnect.addEventListener("click", connectSheets);
 
-sync.addEventListener("click", () => run("Reading the Schoology Grade Report…", async () => {
+sync.addEventListener("click", () => run("Opening the Schoology Grade Report…", async () => {
   if (!await chrome.permissions.request({ origins: [schoologyOrigin] })) {
     throw new Error("Allow QueueStamp to read Schoology when Chrome asks.");
   }
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  void refreshSchoology();
-  if (!isGradeReport(tab?.url)) {
-    throw new Error("Open the Schoology parent Grade Report in the active tab.");
-  }
-
   return navigator.locks.request(sheetKey, { ifAvailable: true }, async (lock) => {
     if (!lock) throw new Error("Another QueueStamp panel is already using the snapshot sheet.");
 
@@ -199,6 +193,16 @@ sync.addEventListener("click", () => run("Reading the Schoology Grade Report…"
       throw new Error("Reconnect Google Sheets and try again.");
     }
 
+    ++schoologyCheck;
+    const tab = await openSchoologyGradeReport((step) => {
+      const signIn = step === "sign-in";
+      connectionStatus("schoology", "attention", signIn ? "Sign in to Schoology" : "Select your child");
+      status.textContent = signIn
+        ? "Finish signing in in the Schoology tab. Sync will resume when your Grade Report opens."
+        : "Select your child in Schoology. Sync will resume when your Grade Report opens.";
+    });
+    connectionStatus("schoology", "ready", "Signed in · Grade Report active");
+    status.textContent = "Reading the Schoology Grade Report…";
     const [{ result }] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: readGradeReport,

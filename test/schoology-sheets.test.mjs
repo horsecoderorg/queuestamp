@@ -309,3 +309,67 @@ test("dashboard coverage distinguishes a missing overdue widget from an explicit
     globalThis.document = oldDocument;
   }
 });
+
+test("sync opens a visible Grade Report when no Schoology tab is available", async () => {
+  const { openSchoologyGradeReport } = await import("../personal/schoology/status.mjs");
+  const url = "https://app.schoology.com/parent/grades_attendance/grades";
+  const tab = { id: 51, url, status: "complete" };
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [],
+      create: async (options) => {
+        assert.deepEqual(options, { url, active: true });
+        return tab;
+      },
+      get: async (id) => {
+        assert.equal(id, tab.id);
+        return tab;
+      },
+    },
+    scripting: { executeScript: async () => [{ result: "ready" }] },
+  };
+  try {
+    assert.equal(await openSchoologyGradeReport(assert.fail), tab);
+  } finally {
+    delete globalThis.chrome;
+  }
+});
+
+test("sync reuses the sign-in tab and resumes after the Schoology session returns", async (t) => {
+  const { openSchoologyGradeReport } = await import("../personal/schoology/status.mjs");
+  const home = "https://app.schoology.com";
+  const report = home + "/parent/grades_attendance/grades";
+  const login = { id: 52, url: home + "/login", status: "complete" };
+  const states = [
+    login,
+    { id: 52, status: "complete" }, // The external identity provider is outside extension access.
+    { id: 52, url: home + "/home", status: "complete" },
+    { id: 52, url: home + "/home", status: "complete" },
+    { id: 52, url: report, status: "complete" },
+  ];
+  const statesOnSchoology = ["select-student", "parent", "ready"];
+  const actions = [];
+  const notices = [];
+  t.mock.method(globalThis, "setTimeout", (callback) => queueMicrotask(callback));
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [login],
+      update: async (id, change) => {
+        assert.equal(id, login.id);
+        actions.push(change);
+        return login;
+      },
+      create: async () => assert.fail("The current sign-in tab should be reused"),
+      get: async () => states.shift(),
+    },
+    scripting: { executeScript: async () => [{ result: statesOnSchoology.shift() }] },
+  };
+  try {
+    assert.equal((await openSchoologyGradeReport((step) => notices.push(step))).url, report);
+    assert.deepEqual(actions, [{ active: true }, { url: report }]);
+    assert.deepEqual(notices, ["sign-in", "select-student"]);
+    assert.deepEqual(statesOnSchoology, []);
+  } finally {
+    delete globalThis.chrome;
+  }
+});
