@@ -1,0 +1,44 @@
+    <div class="workflow-tabs" role="tablist" aria-label="QueueStamp workflows">
+      <button id="publishing-tab" type="button" role="tab" aria-selected="true" aria-controls="publishing-panel">X Publishing</button>
+      <button id="schoology-tab" type="button" role="tab" aria-selected="false" aria-controls="schoology-panel" tabindex="-1">Schoology</button>
+    </div>
+    <section id="schoology-panel" role="tabpanel" aria-labelledby="schoology-tab" hidden>
+      <div class="card schoology-card">
+        <h2>Schoology snapshots</h2>
+        <div class="connections schoology-connections" aria-label="Schoology sync connections">
+          <div id="schoology-service" class="service">
+            <span class="service-name">Schoology</span>
+            <p id="schoology-session" aria-live="polite">Checking…</p>
+          </div>
+          <div id="schoology-sheets-service" class="service">
+            <span class="service-name">Google Sheets</span>
+            <p id="schoology-sheets-session" aria-live="polite">Checking…</p>
+          </div>
+        </div>
+        <div class="schoology-sync-meta">
+          <p><strong>Last sync</strong> <time id="schoology-last-sync">Checking…</time></p>
+          <button id="schoology-check" class="text-button" type="button">Check status</button>
+        </div>
+        <div id="schoology-setup" hidden>
+          <p class="small">Connect Google Sheets to save grades, assignments, and student activity.</p>
+          <div class="actions">
+            <button id="schoology-connect" type="button">Connect Google Sheets</button>
+          </div>
+        </div>
+        <div id="schoology-connected" hidden>
+          <p class="small">Sync opens the Grade Report if needed and includes submission details for recent and due assignments.</p>
+          <div class="actions">
+            <button id="schoology-sync" type="button">Sync Schoology</button>
+            <a class="button secondary" href="https://app.schoology.com/parent/grades_attendance/grades" target="_blank" rel="noopener noreferrer">Open Grade Report</a>
+          </div>
+          <p class="schoology-sheet-link"><a id="schoology-sheet" target="_blank" rel="noopener noreferrer">Open snapshot sheet</a></p>
+        </div>
+        <p id="schoology-status" class="notice schoology-status" role="status" hidden></p>
+        <details id="schoology-connection" hidden>
+          <summary>Google Sheets connection</summary>
+          <div class="actions">
+            <button id="schoology-reconnect" class="secondary" type="button">Reconnect Google Sheets</button>
+          </div>
+        </details>
+      </div>
+    </section>

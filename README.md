@@ -91,3 +91,51 @@ The packager leaves out tests, source maps, dotfiles, `node_modules`, and local 
 ## Extension structure
 
 `extension/panel.mjs` owns the Slack connection, settings, and shared panel status. `extension/slack.mjs` provides channel history, thread replies, and reaction operations. The X publishing feature lives under `extension/x-publishing/` and owns draft parsing, approval and receipt rules, review controls, and browser interaction with X.
+
+## Schoology in an unpacked personal build
+
+The personal ZIP has **X Publishing** and **Schoology** tabs in the QueueStamp
+side panel. The panel remembers the last selected tab.
+It appends the active Schoology parent Grade Report and the child's
+parent dashboard to one private Google Sheet. **Course Grades**,
+**Assignments**, **Submission Activity**, **Upcoming and Overdue**, and
+**Assignment Submissions** share one snapshot ID and capture time. A sync adds
+any new tabs to existing snapshot Sheets.
+
+Enable the Google Sheets API in a Google Cloud project and register a Chrome
+Extension OAuth client for your unpacked QueueStamp extension ID. Its default
+ID is `lilmkgcddccpnbnaclmcjdlkkcagdjnp`. Bump the numeric `version` in
+`extension/manifest.json` for each personal release. The packager writes
+`queuestamp-personal-<version>.zip` to the output directory using that
+same version. It refuses to overwrite an existing ZIP.
+
+```sh
+node scripts/package-personal.mjs ~/Downloads YOUR_CHROME_CLIENT_ID.apps.googleusercontent.com
+```
+
+Unzip and copy the contents of the included `QueueStamp` folder into the
+current unpacked install folder, then reload QueueStamp on
+`chrome://extensions`. The package uses QueueStamp's existing extension key.
+
+In the **Schoology** tab, choose **Connect Google Sheets** once. Click **Sync
+Schoology** to open or reuse the parent Grade Report. QueueStamp uses your
+existing Schoology session. If Schoology asks you to sign in or select your
+child, finish in the Schoology tab. Keep the QueueStamp side panel open and
+the sync resumes when the Grade Report is ready.
+The tab shows Schoology and Google Sheets status and the time of the latest
+successful snapshot. **Check status** refreshes the indicators without saving
+a snapshot. Chrome may ask for
+Schoology access on the first sync. The side panel shows the save result and
+links to the Sheet. The Grade Report determines which assignments and grades
+are captured. The dashboard capture includes submission entries in the recent activity
+feed, linked Recently Completed items, and the upcoming and overdue lists.
+Only submitted activity rows carry Schoology's displayed activity time when
+available. Dashboard entries are joined to grade-report assignments only by an
+unambiguous match. The dashboard tab opens in the background and closes after
+the read.
+
+**Assignment Submissions** checks each distinct Schoology assignment linked in
+the recent activity and due-work lists. Classic assignment receipts include
+their displayed submission time and timeliness. Assessment attempts may only
+show a last-modified time, which is saved separately. A page with no observable
+submission status is recorded without inferring that work is missing.
