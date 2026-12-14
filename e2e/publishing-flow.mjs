@@ -310,7 +310,12 @@ try {
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
   const panel = context.pages()[0];
   await panel.goto(`chrome-extension://${new URL(worker.url()).hostname}/panel.html`);
-  await panel.getByRole("heading", { name: "X publishing" }).waitFor();
+  const slackModule = panel.getByRole("region", { name: "Slack channel", exact: true });
+  const xModule = panel.getByRole("region", { name: "X publishing", exact: true });
+  await slackModule.getByRole("heading", { name: "Slack channel" }).waitFor();
+  await xModule.getByRole("heading", { name: "Draft queue" }).waitFor();
+  await xModule.getByRole("button", { name: "X settings", exact: true }).click();
+  await xModule.getByLabel("X account", { exact: true }).fill("unsaved X account");
   await panel.getByLabel("Slack app Client ID").fill(slackClientId);
   await panel.getByLabel("Slack channel ID").fill("CQUEUE0001");
   await panel.evaluate(() => {
@@ -323,11 +328,27 @@ try {
   });
   await panel.getByRole("button", { name: "Connect Slack", exact: true }).click();
   await panel.getByText("Connected to Test Workspace").waitFor();
-  await panel.getByText("Add an X account in Settings to load drafts.").waitFor();
+  await xModule.getByText("Add an account in X settings to load drafts.").waitFor();
   assert.equal(await panel.getByRole("button", { name: "Load queue" }).isEnabled(), false);
   assert.equal(channelReads, 0);
   assert.equal(context.pages().length, 1);
-  console.log("Passed: Slack connects without an X account, keeps X drafts unloaded, and opens no X tab.");
+  const channelLink = slackModule.getByRole("link", { name: "Open Slack channel" });
+  assert.equal(await channelLink.getAttribute("href"), "https://app.slack.com/client/TTEST/CQUEUE0001");
+  assert.equal(await xModule.getByLabel("X account", { exact: true }).inputValue(), "unsaved X account");
+  await slackModule.getByRole("button", { name: "Slack settings", exact: true }).click();
+  await slackModule.getByLabel("Slack channel ID").fill("unsaved Slack channel");
+  await xModule.getByRole("button", { name: "Save X settings", exact: true }).click();
+  await xModule.getByRole("alert").getByText("Enter a valid X account handle.").waitFor();
+  assert.equal(await slackModule.getByRole("alert").isVisible(), false);
+  await xModule.getByLabel("X account", { exact: true }).fill("@author");
+  await xModule.getByRole("button", { name: "Save X settings", exact: true }).click();
+  await xModule.getByRole("button", { name: "Refresh queue" }).waitFor();
+  assert.equal(await slackModule.getByLabel("Slack channel ID").inputValue(), "unsaved Slack channel");
+  const { settings: separatedSettings } = await panel.evaluate(() => chrome.storage.local.get("settings"));
+  assert.equal(separatedSettings.account, "author");
+  assert.equal(separatedSettings.channel, "CQUEUE0001");
+  assert.equal(separatedSettings.publisher, publisher);
+  console.log("Passed: settings are scoped to Slack and X, Slack connects independently, and unsaved fields stay local to each form.");
 
   await panel.evaluate(async ({ clientId, sender, receipts, publisher, legacyParentId, exactText }) => {
     const fingerprint = async (text) => {
@@ -1085,7 +1106,7 @@ try {
   await timerPanel.close();
 
   const beforeDisconnect = presenceEvents.length;
-  await panel.getByRole("button", { name: "Settings", exact: true }).click();
+  await panel.getByRole("button", { name: "Slack settings", exact: true }).click();
   await panel.getByRole("button", { name: "Disconnect", exact: true }).click();
   const offline = await waitForPresence("queue-offline", beforeDisconnect);
   assert.equal(offline.reason, "disconnected");

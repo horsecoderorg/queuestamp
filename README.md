@@ -5,14 +5,14 @@ QueueStamp is a Chrome side panel for workflows based in a Slack channel. It con
 ## Install and connect Slack
 
 1. Unzip the extension package, or use the `extension/` folder in a source checkout. In Chrome 116 or later, open `chrome://extensions`, enable **Developer mode**, and choose **Load unpacked**. Select the folder that contains `manifest.json`.
-2. Open **QueueStamp** from Chrome’s extensions menu. In **Settings**, choose **Set up Slack authorization** and click **Copy Slack manifest**.
+2. Open **QueueStamp** from Chrome’s extensions menu. In **Slack settings**, choose **Set up Slack authorization** and click **Copy Slack manifest**.
 3. In [Slack Your Apps](https://api.slack.com/apps), create an app **From a manifest** in your workspace and paste the JSON. For an existing Slack app, use the copied scopes and PKCE setting, and add the extension’s exact redirect URL under **OAuth & Permissions**.
 4. Fill in the Slack app Client ID and channel ID, then click **Connect Slack** and authorize the Slack user. Each Chrome profile authorizes separately.
-5. To use **X publishing**, enter the X account in [Settings](#settings-fields) and save. To try a plain-text draft, send a message in the queue channel with `Post` on the first line and your draft on subsequent lines. Add ✅ as the publishing Slack user, then click **Load queue**. For a reply, use `Reply to: https://x.com/example/status/1234567890` on the first line with the actual target link.
+5. To use **X publishing**, open **X settings**, enter the X account, and save. To try a plain-text draft, send a message in the queue channel with `Post` on the first line and your draft on subsequent lines. Add ✅ as the publishing Slack user, then click **Load queue**. For a reply, use `Reply to: https://x.com/example/status/1234567890` on the first line with the actual target link.
 
 ### Settings fields
 
-The Slack connection requires the app Client ID and channel ID. **Connect Slack** fills the member ID. X publishing requires the X account. The two trusted sender fields are for integrations.
+**Slack settings** hold the shared connection. Enter the Slack app Client ID and channel ID there. **Connect Slack** fills the member ID. **X settings** hold the X account and the optional trusted senders for integrations.
 
 | Field | Where to find it |
 | --- | --- |
