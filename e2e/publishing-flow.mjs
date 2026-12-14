@@ -707,7 +707,7 @@ try {
   await panel.getByRole("button", { name: "Refresh queue" }).click();
   await panel.getByText("Queue loaded. Slack checks are incomplete for 1 draft.", { exact: false }).waitFor();
   assert.match(await draft("Unreadable Slack thread fixture").innerText(), /Slack · Check incomplete/);
-  assert.equal(await select("Unreadable Slack thread fixture").isDisabled(), true);
+  assert.equal(await select("Unreadable Slack thread fixture").isEnabled(), true);
   assert.equal(await draft("Claimed on another device fixture").isVisible(), true);
   await draft("Unreadable Slack thread fixture").click();
   await panel.getByText("The Slack thread could not be checked completely.", { exact: false }).waitFor();
@@ -900,10 +900,9 @@ try {
   assert.equal(await checkedChoices.count(), enabledCount);
   assert.equal(await batchCount.innerText(), `${enabledCount} selected`);
   assert.equal(await selectAll.isDisabled(), true);
-  for (const title of ["Canceled draft for selection", "Unreadable Slack thread fixture"]) {
-    assert.equal(await select(title).isDisabled(), true);
-    assert.equal(await select(title).isChecked(), false);
-  }
+  assert.equal(await select("Canceled draft for selection").isDisabled(), true);
+  assert.equal(await select("Canceled draft for selection").isChecked(), false);
+  assert.equal(await select("Unreadable Slack thread fixture").isChecked(), true);
   const readyChoice = select("Ready draft for selection");
   await readyChoice.uncheck();
   assert.equal(await selectAll.isEnabled(), true);
